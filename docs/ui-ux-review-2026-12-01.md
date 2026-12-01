@@ -39,3 +39,32 @@ atlas 在令牌、焦点、异步状态上已有较好基础：`theme/tokens.ts`
 
 - atlas 是否需要在平板/移动端编辑画布？若只支持桌面，AT-02 可降为 P2，但需在界面声明最小分辨率。
 - “反思/Loop”与“实验”是否属于同一任务域？当前 18 个入口未表达产品叙事。
+
+## 修复状态（2026-12-01）
+
+| 编号 | 状态 | 落地 |
+|---|---|---|
+| AT-01 | 已修复 | `Dashboard.tsx` 改为 3 个主入口（编辑器/监控/审批）+ 三张分组卡（生产/资产/治理），角色权限过滤保留；新增 `dashboard.json` 的 `groups.*` 与 `primaryHint`。 |
+| AT-02 | 已修复 | 编辑器 ≥1440 双栏展开；1024–1439 默认展开属性面板、节点面板可折叠；≤768 两个 Sider 改为 AntD Drawer，头部提供“节点/属性”开关；移动端头部两条操作带改为单行横向滚动，主操作固定可见。 |
+| AT-03 | 已修复 | 新增 `WorkspaceNav.tsx`，登录后所有页面顶部常驻“工作台/编辑器/监控/审批”，当前项带 `aria-current="page"`；切换页面时清空编辑器上下文。 |
+| AT-04 | 已修复 | 节点标题 12→13px、分支/调试/问题辅助文本 11→12px；移动端 `.page-content`、编辑器头部按钮、节点面板项最小高度 44px。另修正 AntD Header 固定 64px 导致换行被裁切的问题。 |
+| AT-05 | 未修复（明确保留） | 本轮不做深色模式，仅提供亮色主题；`theme/tokens.ts` 的“暂不实现”注释保留。若后续需要夜间值守，按该注释补 `[data-theme="dark"]` 与 AntD `algorithm`。 |
+| AT-06 | 已修复 | `PageFallback` 改为与页面结构匹配的 header + block + 3 卡片骨架，带 `role="status"`、`aria-live="polite"`、`aria-label`；`prefers-reduced-motion` 下关闭动画。 |
+| AT-07 | 已修复 | `NodePanel` 节点项补 `role="button"`、`tabIndex=0`、Enter/Space 添加节点与 `aria-label`；保留拖拽；补 `:focus-visible` 2px 焦点环。 |
+
+### 运行时补充修复
+
+- **画布高度链**：编辑器 Header 改为自适应高度后，内层 Layout 会塌成 0；`.editor-layout` 改为 `calc(100dvh - 44px)`，桌面 1280×900 画布 538px、375×812 画布 458px。
+- **移动画布适配**：`FlowCanvas` 增加 `ResizeObserver` 在容器尺寸变化后重新 `fitView`，并设 `fitViewOptions.padding=0.25`、`minZoom=0.2`，避免移动端首屏裁掉两侧节点。
+- **对比度**：主色 `#1677ff`→`#0958d9`，危险色 `#ff4d4f`→`#cf1322`；补 `colorTextSecondary`、`colorTextTertiary`、`colorError/Success/Warning` 与 AntD 预设 Tag 的深色文字覆盖，解决 axe 报出的 9 处对比度问题。
+- **导航单行**：`WorkspaceNav` 内部 `Space` 去掉 `wrap`，移动端导航保持 44px 单行横向滚动，避免挤压编辑器画布。
+- **清理**：删除编辑器 Layout 内误留的裸文本 `foo`。
+
+### 验证
+
+- `npm run lint`：0 warnings / 0 errors。
+- `npm run build`：通过（tsc -b + vite build）。
+- `npm test`：76 个文件通过、1 个 bench 文件跳过；1035 passed、2 skipped。
+- Playwright 1280×900：Dashboard 3 组、18 个入口、顶部 4 项导航；编辑器双 Sider 中左栏默认折叠、右栏展开，画布 538px；axe WCAG 2A/2AA 0 violations；无 pageerror。
+- Playwright 375×812：页面 `scrollWidth=375`，导航 44px 单行，画布 458px，Sider 不渲染；打开节点 Drawer 后 13 个节点项可聚焦，Enter 成功新增节点（3→4）；axe 0 violations；无 pageerror。
+- 截图：`/tmp/atlas-dashboard.png`、`/tmp/atlas-editor-1280.png`、`/tmp/atlas-editor-375.png`。
