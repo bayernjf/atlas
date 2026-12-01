@@ -1,4 +1,4 @@
-import { Button, Card, Col, Layout, Row, Space, Typography } from 'antd'
+import { Button, Card, Col, Layout, Row, Typography } from 'antd'
 import { UserBadge } from '../components/UserBadge'
 import { roleCan, type Principal } from '../lib/auth'
 import { useTranslation } from '../locales'
@@ -31,13 +31,47 @@ type DashboardProps = {
 export function Dashboard({ principal, onLogout, onOpenEditor, onOpenMonitoring, onOpenMemory, onOpenConnections, onOpenUsers, onOpenApprovals, onOpenAudit, onOpenOpenApi, onOpenWaits, onOpenSchedules, onOpenAgents, onOpenReflection, onOpenModels, onOpenUsage, onOpenTemplates, onOpenEmbeds, onOpenAdapterDrafts, onOpenExperiments }: DashboardProps) {
   // 页面专属文案走 dashboard namespace；品牌名/主导航是跨页通用文案，显式取 common: 前缀。
   const { t } = useTranslation('dashboard')
-  // 导航卡是 div onClick（antd Card），补键盘语义：Enter/Space 激活（a11y 0→1 基础）。
-  const activate = (open: () => void) => (event: React.KeyboardEvent) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      open()
-    }
-  }
+  type Entry = { key: string; label: string; onClick: () => void; primary?: boolean }
+  const produce: Entry[] = [
+    { key: 'editor', label: t('common:nav.openEditor'), onClick: onOpenEditor, primary: true },
+    { key: 'monitoring', label: t('common:nav.monitoring'), onClick: onOpenMonitoring },
+    { key: 'approvals', label: t('common:nav.approvals'), onClick: onOpenApprovals },
+    ...(roleCan(principal.role, 'operate')
+      ? [{ key: 'waits', label: t('common:nav.waits'), onClick: onOpenWaits }]
+      : []),
+  ]
+  const assets: Entry[] = [
+    { key: 'memory', label: t('common:nav.memory'), onClick: onOpenMemory },
+    { key: 'models', label: t('common:nav.models'), onClick: onOpenModels },
+    { key: 'usage', label: t('common:nav.usage'), onClick: onOpenUsage },
+    { key: 'templates', label: t('common:nav.templates'), onClick: onOpenTemplates },
+    { key: 'schedules', label: t('common:nav.schedules'), onClick: onOpenSchedules },
+    { key: 'agents', label: t('common:nav.agents'), onClick: onOpenAgents },
+    { key: 'reflection', label: t('reflection:menu.reflection'), onClick: onOpenReflection },
+    ...(roleCan(principal.role, 'operate')
+      ? [{ key: 'connections', label: t('common:nav.connections'), onClick: onOpenConnections }]
+      : []),
+  ]
+  const governance: Entry[] = [
+    ...(roleCan(principal.role, 'administer')
+      ? [
+          { key: 'users', label: t('common:nav.users'), onClick: onOpenUsers },
+          { key: 'embeds', label: t('common:nav.embeds'), onClick: onOpenEmbeds },
+          { key: 'audit', label: t('common:nav.audit'), onClick: onOpenAudit },
+        ]
+      : []),
+    ...(roleCan(principal.role, 'operate')
+      ? [{ key: 'openapi', label: t('common:nav.openapi'), onClick: onOpenOpenApi }]
+      : []),
+    { key: 'adapterDrafts', label: t('common:nav.adapterDrafts'), onClick: onOpenAdapterDrafts },
+    { key: 'experiments', label: t('common:nav.experiments'), onClick: onOpenExperiments },
+  ]
+  const groups = [
+    { key: 'produce', title: t('groups.produce'), hint: t('groups.produceHint'), entries: produce },
+    { key: 'assets', title: t('groups.assets'), hint: t('groups.assetsHint'), entries: assets },
+    { key: 'governance', title: t('groups.governance'), hint: t('groups.governanceHint'), entries: governance },
+  ]
+
   return (
     <Layout className="page-layout">
       <Header className="page-header" style={{ justifyContent: 'space-between' }}>
@@ -45,87 +79,41 @@ export function Dashboard({ principal, onLogout, onOpenEditor, onOpenMonitoring,
         <UserBadge principal={principal} onLogout={onLogout} />
       </Header>
       <Content className="page-content">
-        <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-          <Card>
-            <Typography.Title level={4}>{t('demo.title')}</Typography.Title>
-            <Typography.Paragraph>{t('demo.description')}</Typography.Paragraph>
-            <Space wrap>
-              <Button type="primary" onClick={onOpenEditor}>
-                {t('common:nav.openEditor')}
-              </Button>
-              <Button onClick={onOpenMonitoring}>{t('common:nav.monitoring')}</Button>
-              <Button onClick={onOpenApprovals}>{t('common:nav.approvals')}</Button>
-              {roleCan(principal.role, 'operate') && (
-                <Button onClick={onOpenWaits}>{t('common:nav.waits')}</Button>
-              )}
-              <Button onClick={onOpenMemory}>{t('common:nav.memory')}</Button>
-              <Button onClick={onOpenSchedules}>{t('common:nav.schedules')}</Button>
-              <Button onClick={onOpenAgents}>{t('common:nav.agents')}</Button>
-              <Button onClick={onOpenReflection}>{t('reflection:menu.reflection')}</Button>
-              <Button onClick={onOpenModels}>{t('common:nav.models')}</Button>
-              <Button onClick={onOpenUsage}>{t('common:nav.usage')}</Button>
-              <Button onClick={onOpenTemplates}>{t('common:nav.templates')}</Button>
-              {roleCan(principal.role, 'operate') && (
-                <Button onClick={onOpenConnections}>{t('common:nav.connections')}</Button>
-              )}
-              {roleCan(principal.role, 'operate') && (
-                <Button onClick={onOpenOpenApi}>{t('common:nav.openapi')}</Button>
-              )}
-              {roleCan(principal.role, 'administer') && (
-                <Button onClick={onOpenUsers}>{t('common:nav.users')}</Button>
-              )}
-              {roleCan(principal.role, 'administer') && (
-                <Button onClick={onOpenEmbeds}>{t('common:nav.embeds')}</Button>
-              )}
-              <Button onClick={onOpenAdapterDrafts}>{t('common:nav.adapterDrafts')}</Button>
-              <Button onClick={onOpenExperiments}>{t('common:nav.experiments')}</Button>
-              {roleCan(principal.role, 'administer') && (
-                <Button onClick={onOpenAudit}>{t('common:nav.audit')}</Button>
-              )}
-            </Space>
-          </Card>
-          <Row gutter={16}>
-            <Col xs={24} md={8}>
-              <Card
-                title="Graph"
-                hoverable
-                onClick={onOpenEditor}
-                role="button"
-                tabIndex={0}
-                onKeyDown={activate(onOpenEditor)}
-                extra={<Typography.Text type="secondary">{t('demo.cards.enter')}</Typography.Text>}
-              >
-                <Typography.Text>{t('demo.cards.graph')}</Typography.Text>
+        <Card className="dashboard-hero">
+          <Typography.Title level={4}>{t('demo.title')}</Typography.Title>
+          <Typography.Paragraph>{t('demo.description')}</Typography.Paragraph>
+          <div className="dashboard-primary-actions">
+            <Button type="primary" size="large" onClick={onOpenEditor}>
+              {t('common:nav.openEditor')}
+            </Button>
+            <Button size="large" onClick={onOpenMonitoring}>{t('common:nav.monitoring')}</Button>
+            <Button size="large" onClick={onOpenApprovals}>{t('common:nav.approvals')}</Button>
+          </div>
+          <Typography.Text type="secondary">{t('primaryHint')}</Typography.Text>
+        </Card>
+        <Row gutter={[16, 16]} className="dashboard-groups">
+          {groups.map((group) => (
+            <Col xs={24} lg={8} key={group.key}>
+              <Card title={group.title} className="dashboard-group">
+                <Typography.Text type="secondary" className="dashboard-group-hint">{group.hint}</Typography.Text>
+                <div className="dashboard-link-list">
+                  {group.entries.map((entry) => (
+                    <Button
+                      key={entry.key}
+                      type={entry.primary ? 'primary' : 'text'}
+                      block
+                      className="dashboard-link"
+                      onClick={entry.onClick}
+                    >
+                      {entry.label}
+                      <span aria-hidden="true">→</span>
+                    </Button>
+                  ))}
+                </div>
               </Card>
             </Col>
-            <Col xs={24} md={8}>
-              <Card
-                title="Loop"
-                hoverable
-                onClick={onOpenReflection}
-                role="button"
-                tabIndex={0}
-                onKeyDown={activate(onOpenReflection)}
-                extra={<Typography.Text type="secondary">{t('demo.cards.enter')}</Typography.Text>}
-              >
-                <Typography.Text>{t('demo.cards.loop')}</Typography.Text>
-              </Card>
-            </Col>
-            <Col xs={24} md={8}>
-              <Card
-                title="Harness"
-                hoverable
-                onClick={onOpenOpenApi}
-                role="button"
-                tabIndex={0}
-                onKeyDown={activate(onOpenOpenApi)}
-                extra={<Typography.Text type="secondary">{t('demo.cards.enter')}</Typography.Text>}
-              >
-                <Typography.Text>{t('demo.cards.harness')}</Typography.Text>
-              </Card>
-            </Col>
-          </Row>
-        </Space>
+          ))}
+        </Row>
       </Content>
     </Layout>
   )

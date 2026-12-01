@@ -33,6 +33,12 @@ body,
   min-height: 100%;
 }
 
+/* 编辑器必须占满“导航栏以下”的视口，否则 Header 改自适应高度后内层 Layout 会塌成 0。 */
+.editor-layout {
+  min-height: 0;
+  height: calc(100dvh - 44px);
+}
+
 .page-header,
 .editor-header {
   display: flex;
@@ -153,6 +159,18 @@ body,
 
 .editor-header {
   justify-content: space-between;
+  /* AntD Header 默认固定 64px + 64px line-height；移动端换行后内容会被裁切。 */
+  height: auto !important;
+  min-height: 64px;
+  line-height: normal;
+  gap: 8px 12px;
+  padding: 8px 16px;
+}
+
+@media (max-width: 768px) {
+  .editor-header {
+    padding: 8px 12px;
+  }
 }
 
 .editor-sider .ant-tabs {
@@ -189,7 +207,7 @@ body,
   background: var(--atlas-color-bg-container);
   border: 2px solid var(--atlas-color-primary);
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 13px;
   box-shadow: 0 1px 3px var(--atlas-shadow-node), 0 4px 12px rgba(0, 0, 0, 0.06);
   transition: box-shadow 0.15s ease, transform 0.15s ease;
 }
@@ -253,7 +271,7 @@ body,
 }
 
 .atlas-node-status {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
   background: var(--atlas-color-status-pill-bg);
   border-radius: 4px;
@@ -291,7 +309,7 @@ body,
 
 .atlas-node-branch {
   position: relative;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
   color: var(--atlas-color-text-primary);
@@ -363,7 +381,7 @@ body,
   overflow: auto;
   background: var(--atlas-color-bg-canvas);
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* ===== Problems 面板（M4 批 2 ⑧）===== */
@@ -415,7 +433,7 @@ body,
 .problems-count {
   border-radius: 10px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
 }
 
@@ -497,7 +515,7 @@ body,
   display: flex;
   gap: 8px;
   color: #9ca3af;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .problems-item-pointer {
@@ -542,7 +560,7 @@ body,
   border-radius: 4px;
   background: var(--atlas-color-primary-bg, #e6f4ff);
   color: var(--atlas-color-primary, #1677ff);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
   cursor: pointer;
 }
@@ -594,3 +612,110 @@ body,
     width: calc(100vw - 24px);
   }
 }
+
+
+/* ===== Tier0 UI/UX 2026-12-01：持久导航、工作台分组、骨架与编辑器侧栏 ===== */
+.workspace-nav {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 24px;
+  background: var(--atlas-color-bg-container);
+  border-bottom: 1px solid var(--atlas-color-border);
+  overflow-x: auto;
+}
+.workspace-nav-brand { flex: none; color: var(--atlas-color-primary); letter-spacing: .04em; }
+.workspace-nav .ant-btn { flex: none; }
+.workspace-nav .ant-btn[aria-current="page"] { font-weight: 600; }
+.dashboard-hero { margin-bottom: 16px; }
+.dashboard-primary-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 10px; }
+.dashboard-group { height: 100%; }
+.dashboard-group-hint { display: block; margin-bottom: 8px; font-size: 12px; }
+.dashboard-link-list { display: flex; flex-direction: column; gap: 2px; }
+.dashboard-link { justify-content: space-between; text-align: start; }
+.dashboard-link.ant-btn-primary { margin-bottom: 6px; }
+
+.page-fallback { min-height: 100vh; background: var(--atlas-color-bg-page); }
+.page-fallback-header { height: 64px; background: var(--atlas-color-bg-header); }
+.page-fallback-body { max-width: 1180px; margin: 0 auto; padding: 24px; }
+.page-fallback-block,
+.page-fallback-card { background: var(--atlas-color-bg-container); border: 1px solid var(--atlas-color-border); border-radius: 10px; animation: atlas-skeleton 1.2s ease-in-out infinite; }
+.page-fallback-block { height: 112px; margin-bottom: 16px; }
+.page-fallback-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.page-fallback-card { height: 220px; }
+@keyframes atlas-skeleton { 0%,100% { opacity: .55; } 50% { opacity: .9; } }
+
+.editor-side-toggle { display: none; }
+.node-palette-item:focus-visible { outline: 2px solid var(--atlas-color-primary); outline-offset: 2px; }
+
+@media (max-width: 1439px) {
+  .editor-side-toggle { display: inline-flex; }
+  .editor-sider.is-collapsed { display: none; }
+}
+
+@media (max-width: 768px) {
+  .workspace-nav { padding-inline: 12px; }
+  .page-fallback-body { padding: 12px; }
+  .page-fallback-row { grid-template-columns: 1fr; }
+  .page-fallback-card { height: 140px; }
+  .page-content .ant-btn,
+  .editor-header .ant-btn,
+  .node-palette-item { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fallback-block,
+  .page-fallback-card { animation: none; }
+  .atlas-node-running { animation: none; }
+  .ant-card,
+  .node-palette-item,
+  .atlas-node { transition: none; }
+}
+
+
+/* 移动端编辑器头部：AntD Header 固定高度会把换行内容裁掉；两条操作带改为单行横向滚动，
+   并保留“节点 / 属性 / 编译运行”三个首选动作在首屏可见。 */
+.editor-mobile-run {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .editor-header {
+    padding: 8px 12px;
+  }
+
+  .editor-context,
+  .editor-actions {
+    flex-wrap: nowrap !important;
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+
+  .editor-context .ant-space-item,
+  .editor-actions .ant-space-item {
+    flex: 0 0 auto;
+  }
+
+  .editor-context .ant-typography {
+    display: none;
+  }
+
+  .editor-mobile-run {
+    display: inline-flex;
+  }
+}
+
+/* AntD 预设 Tag 色在白底/浅底上对比不足；只压深文字色，不改变语义和底色。 */
+.ant-tag-green { color: #237804 !important; }
+.problems-count-ok { color: #237804; }
+.ant-tag-gold { color: #8a5a00; }
+.ant-tag-orange { color: #ad4e00; }
+.ant-tag-red { color: #a8071a; }
+.ant-tag-blue { color: #0958d9; }

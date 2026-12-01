@@ -26,7 +26,8 @@
     "graphSettings": "图设置"
   },
   "nodePanel": {
-    "title": "节点面板（拖入画布）"
+    "title": "节点面板（拖入画布）",
+    "addHint": "拖拽到画布，或按 Enter 添加"
   },
   "variables": {
     "title": "全局变量（04 §6）",

@@ -6,6 +6,7 @@ import {
   Card,
   Checkbox,
   Collapse,
+  Drawer,
   Layout,
   Modal,
   Popconfirm,
@@ -221,6 +222,10 @@ export function Editor({
   const [exportOpen, setExportOpen] = useState(false)
   const [runOpen, setRunOpen] = useState(false)
   const [nlOpen, setNlOpen] = useState(false)
+  // 侧栏在宽屏默认展开；1024–1439 只保留属性面板，窄屏改为抽屉，画布始终占满。
+  const [leftSiderOpen, setLeftSiderOpen] = useState(() => window.innerWidth >= 1440)
+  const [rightSiderOpen, setRightSiderOpen] = useState(() => window.innerWidth >= 1100)
+  const [isMobileEditor, setIsMobileEditor] = useState(() => window.matchMedia('(max-width: 768px)').matches)
   const [templateOpen, setTemplateOpen] = useState(false)
   const [running, setRunning] = useState(false)
   const [nlLoading, setNlLoading] = useState(false)
@@ -310,6 +315,19 @@ export function Editor({
 
   // 切换到新的暂停 token 时用最新只读快照预填草稿；编辑过程中不覆盖。
   const pausedToken = pausedFrame?.token
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 768px)')
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsMobileEditor(event.matches)
+      if (event.matches) {
+        setLeftSiderOpen(false)
+        setRightSiderOpen(false)
+      }
+    }
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+
   useEffect(() => {
     if (pausedFrame) {
       setGlobalsDraft(JSON.stringify(pausedFrame.globals, null, 2))
@@ -1350,17 +1368,55 @@ export function Editor({
     }
   }
 
+  const sidePanelTabs = (
+    <Tabs
+      defaultActiveKey="nodes"
+      style={{ height: '100%' }}
+      items={[
+        { key: 'nodes', label: t('tabs.nodes'), children: <NodePanel /> },
+        { key: 'variables', label: t('tabs.variables'), children: <VariablesPanel /> },
+        { key: 'graph', label: t('tabs.graphSettings'), children: <GraphSettingsPanel /> },
+      ]}
+    />
+  )
+
   return (
     <Layout className="editor-layout">
       <Header className="editor-header">
-        <Space align="center">
+        <Space align="center" wrap className="editor-context">
           <Button onClick={onBack}>← {t('common:button.back')}</Button>
           <Typography.Title level={3} style={{ margin: 0 }}>
             {t('header.title')}
           </Typography.Title>
+          <Button
+            className="editor-side-toggle"
+            aria-expanded={leftSiderOpen}
+            aria-controls="editor-left-panel"
+            onClick={() => setLeftSiderOpen((open) => !open)}
+          >
+            {t('tabs.nodes')}
+          </Button>
+          <Button
+            className="editor-side-toggle"
+            aria-expanded={rightSiderOpen}
+            aria-controls="editor-right-panel"
+            onClick={() => setRightSiderOpen((open) => !open)}
+          >
+            {t('property.title')}
+          </Button>
+          {canOperate && (
+            <Button
+              type="primary"
+              className="editor-mobile-run"
+              loading={running}
+              onClick={() => compileAndRun()}
+            >
+              {t('header.compileAndRun')}
+            </Button>
+          )}
           <UserBadge principal={principal} onLogout={onLogout} />
         </Space>
-        <Space>
+        <Space wrap className="editor-actions">
           <Select
             value={selectedOrderId}
             onChange={setSelectedOrderId}
@@ -1424,24 +1480,50 @@ export function Editor({
         </Space>
       </Header>
       <Layout>
-        <Sider width={280} theme="light" className="editor-sider">
-          <Tabs
-            defaultActiveKey="nodes"
-            style={{ height: '100%' }}
-            items={[
-              { key: 'nodes', label: t('tabs.nodes'), children: <NodePanel /> },
-              { key: 'variables', label: t('tabs.variables'), children: <VariablesPanel /> },
-              { key: 'graph', label: t('tabs.graphSettings'), children: <GraphSettingsPanel /> },
-            ]}
-          />
-        </Sider>
+        {!isMobileEditor && (
+          <Sider
+            id="editor-left-panel"
+            width={280}
+            theme="light"
+            className={`editor-sider editor-sider-left ${leftSiderOpen ? 'is-open' : 'is-collapsed'}`}
+          >
+            {sidePanelTabs}
+          </Sider>
+        )}
         <Content className="editor-content">
           <FlowCanvas />
         </Content>
-        <Sider width={320} theme="light" className="editor-sider">
-          <PropertyPanel />
-        </Sider>
+        {!isMobileEditor && (
+          <Sider
+            id="editor-right-panel"
+            width={320}
+            theme="light"
+            className={`editor-sider editor-sider-right ${rightSiderOpen ? 'is-open' : 'is-collapsed'}`}
+          >
+            <PropertyPanel />
+          </Sider>
+        )}
       </Layout>
+      <Drawer
+        title={t('tabs.nodes')}
+        placement="left"
+        width={320}
+        open={isMobileEditor && leftSiderOpen}
+        onClose={() => setLeftSiderOpen(false)}
+        className="editor-drawer"
+      >
+        {sidePanelTabs}
+      </Drawer>
+      <Drawer
+        title={t('property.title')}
+        placement="right"
+        width={320}
+        open={isMobileEditor && rightSiderOpen}
+        onClose={() => setRightSiderOpen(false)}
+        className="editor-drawer"
+      >
+        <PropertyPanel />
+      </Drawer>
       <Footer className="editor-footer">
         <DebugConsole />
       </Footer>
