@@ -3,9 +3,16 @@
  * 在 main.tsx 中 import 一次；index.css 只引用变量，不再出现硬编码色值。
  */
 
-import { cssVarName, semanticTokens } from './tokens'
+import { cssVarName, darkSemanticTokens, semanticTokens, type SemanticTokenName } from './tokens'
 
-const root = document.documentElement
-for (const [name, value] of Object.entries(semanticTokens)) {
-  root.style.setProperty(cssVarName(name as keyof typeof semanticTokens), value)
+function declarations(tokens: Partial<Record<SemanticTokenName, string>>): string {
+  return Object.entries(tokens)
+    .map(([name, value]) => `${cssVarName(name as SemanticTokenName)}:${value};`)
+    .join('')
 }
+
+// 用样式表而不是内联 style，才能让 [data-theme="dark"] 覆盖同一批变量。
+const style = document.createElement('style')
+style.id = 'atlas-theme-tokens'
+style.textContent = `:root{${declarations(semanticTokens)}}html[data-theme="dark"]{${declarations(darkSemanticTokens)}}`
+document.head.appendChild(style)

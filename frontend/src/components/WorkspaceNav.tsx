@@ -1,15 +1,19 @@
 import { Button, Space, Typography } from 'antd'
 import { useTranslation } from '../locales'
+import type { ThemeMode } from '../theme/tokens'
+import { ThemeToggle } from '../theme/ThemeToggle'
 
 export type WorkspacePage = 'dashboard' | 'editor' | 'monitoring' | 'approvals'
 
 type Props = {
   currentPage: string
   onNavigate: (page: WorkspacePage) => void
+  themeMode: ThemeMode
+  onToggleTheme: () => void
 }
 
 /** 持久主导航：高频生产面固定可达，页面本身不再只靠“返回工作台”。 */
-export function WorkspaceNav({ currentPage, onNavigate }: Props) {
+export function WorkspaceNav({ currentPage, onNavigate, themeMode, onToggleTheme }: Props) {
   const { t } = useTranslation('common')
   const items: Array<{ page: WorkspacePage; label: string }> = [
     { page: 'dashboard', label: t('nav.dashboard') },
@@ -36,6 +40,7 @@ export function WorkspaceNav({ currentPage, onNavigate }: Props) {
           )
         })}
       </Space>
+      <ThemeToggle mode={themeMode} onToggle={onToggleTheme} />
     </nav>
   )
 }
