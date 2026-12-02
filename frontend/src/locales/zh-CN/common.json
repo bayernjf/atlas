@@ -43,7 +43,8 @@
     "usage": "LLM 用量",
     "embeds": "网页嵌入",
     "adapterDrafts": "NL 造工具",
-    "experiments": "A/B 实验"
+    "experiments": "A/B 实验",
+    "dashboard": "工作台"
   },
   "button": {
     "confirm": "确定",

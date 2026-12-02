@@ -19,7 +19,8 @@ type UserBadgeProps = {
 const ROLE_COLORS = {
   viewer: 'default',
   operator: 'blue',
-  admin: 'gold',
+  // gold 标签 #d48806 on #fffbe6 仅 2.75:1；purple 文字对比度 ≈9:1。
+  admin: 'purple',
 } as const
 
 export function UserBadge({ principal, onLogout }: UserBadgeProps) {

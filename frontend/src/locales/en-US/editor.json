@@ -26,7 +26,8 @@
     "graphSettings": "Graph"
   },
   "nodePanel": {
-    "title": "Node panel (drag onto the canvas)"
+    "title": "Node panel (drag onto the canvas)",
+    "addHint": "Drag to the canvas, or press Enter to add"
   },
   "variables": {
     "title": "Global variables (04 §6)",

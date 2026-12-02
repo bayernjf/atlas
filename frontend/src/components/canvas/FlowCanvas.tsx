@@ -30,6 +30,7 @@ function FlowCanvasInner() {
   const pendingFocusNodeId = useEditorStore((state) => state.pendingFocusNodeId)
   const clearFocusNode = useEditorStore((state) => state.clearFocusNode)
   const { screenToFlowPosition, setCenter, fitView } = useReactFlow()
+  const canvasRef = useRef<HTMLDivElement>(null)
 
   // 画布首次出现节点时适配视图（2026-10-10 布局修复）：编辑器先挂载空图、loadGraph 异步填充，
   // ReactFlow 的 fitView prop 只在挂载时执行（空图无节点可适配、transform 留 none），
@@ -48,6 +49,23 @@ function FlowCanvasInner() {
       return () => window.clearTimeout(timer)
     }
     prevHadNodes.current = hasNodes
+  }, [hasNodes, fitView])
+
+  // 视口/侧栏变化后重新适配：移动端首次挂载时容器尺寸可能尚未稳定，单次 fitView 会裁掉两端节点。
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el || !hasNodes) return
+    let lastWidth = 0
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect.width ?? 0)
+      if (width <= 0 || Math.abs(width - lastWidth) < 24) return
+      lastWidth = width
+      requestAnimationFrame(() => {
+        void fitView({ padding: 0.2, duration: 150 })
+      })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [hasNodes, fitView])
   const { t } = useTranslation('editor')
 
@@ -123,6 +141,7 @@ function FlowCanvasInner() {
 
   return (
     <div
+      ref={canvasRef}
       className="canvas-panel"
       onDragOver={onDragOver}
       onDrop={onDrop}
@@ -150,6 +169,8 @@ function FlowCanvasInner() {
         onNodeClick={(_, node) => selectNode(node.id)}
         onPaneClick={() => selectNode(null)}
         fitView
+        fitViewOptions={{ padding: 0.25 }}
+        minZoom={0.2}
       >
         <Background />
         <Controls />

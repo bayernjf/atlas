@@ -14,10 +14,12 @@
 import type { ThemeConfig } from 'antd'
 
 const primitive = {
-  blue6: '#1677ff',
+  // 2026-12-01 UI/UX 修复：AntD 默认 #1677ff 对白字仅 4.1:1，压到 #0958d9（≈5.4:1）。
+  blue6: '#0958d9',
   green6: '#52c41a',
   purple6: '#722ed1',
-  red5: '#ff4d4f',
+  // AntD 默认 red5 对白底仅 3.3:1；改用 red7 级别 #cf1322（≈5.9:1）。
+  red5: '#cf1322',
   gold6: '#faad14',
   gold7: '#d48806',
   cyan6: '#08979c',
@@ -84,11 +86,18 @@ export const antdTheme: ThemeConfig = {
   token: {
     // 品牌主色保持现值（2026-10-10 主题打磨不换色，避免节点光晕/全仓涟漪）
     colorPrimary: semanticTokens['color-primary'],
+    // AntD 默认语义色在白底上多处 <4.5:1；统一压到 AA 级别。
+    colorError: semanticTokens['color-danger'],
+    colorSuccess: '#237804',
+    colorWarning: '#ad6800',
     // 对齐语义 token：页面底色/容器/边框/正文用同一事实源
     colorBgLayout: semanticTokens['color-bg-page'],
     colorBgContainer: semanticTokens['color-bg-container'],
     colorBorder: semanticTokens['color-border'],
     colorText: semanticTokens['color-text-primary'],
+    // 辅助文本在 12–14px 下也要过 WCAG AA；AntD 默认 rgba(0,0,0,.45) 只有 3.4:1。
+    colorTextSecondary: '#595959',
+    colorTextTertiary: '#6b7280',
     colorLink: semanticTokens['color-primary'],
     // 工具型密度：统一圆角/控件高度/字号
     borderRadius: 6,

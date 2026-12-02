@@ -43,7 +43,8 @@
     "usage": "LLM usage",
     "embeds": "Web embeds",
     "adapterDrafts": "Adapter crafting",
-    "experiments": "A/B experiments"
+    "experiments": "A/B experiments",
+    "dashboard": "Workspace"
   },
   "button": {
     "confirm": "OK",

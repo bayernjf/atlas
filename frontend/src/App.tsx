@@ -12,6 +12,7 @@ import { extractEmailToken } from './lib/approvals'
 import { extractEmbedToken } from './lib/embeds'
 import { antdTheme } from './theme/tokens'
 import { useAntdLocale } from './locales/antdLocale'
+import { WorkspaceNav } from './components/WorkspaceNav'
 
 // P2-3：页面按需加载。登录后只进一个页面，没必要把 20 个页面（含 xyflow、
 // 各页 antd 子树）一次塞进 entry chunk。命名导出用 .then 适配 lazy 的 default。
@@ -52,15 +53,16 @@ type Page = 'dashboard' | 'editor' | 'monitoring' | 'memory' | 'connections' | '
 /** 页面 chunk 下载完成前的占位；每个 lazy 子树都必须挂在 Suspense 下。 */
 function PageFallback() {
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'grid',
-        placeItems: 'center',
-        color: 'var(--atlas-color-text-secondary)',
-      }}
-    >
-      Loading…
+    <div className="page-fallback" role="status" aria-live="polite" aria-label="Loading">
+      <div className="page-fallback-header" />
+      <div className="page-fallback-body">
+        <div className="page-fallback-block" />
+        <div className="page-fallback-row">
+          <div className="page-fallback-card" />
+          <div className="page-fallback-card" />
+          <div className="page-fallback-card" />
+        </div>
+      </div>
     </div>
   )
 }
@@ -163,6 +165,14 @@ function App() {
     <ConfigProvider theme={antdTheme} locale={antdLocale}>
       <Suspense fallback={<PageFallback />}>
         <AuthenticatedShell>
+        <WorkspaceNav
+          currentPage={page}
+          onNavigate={(next) => {
+            setEditorGraphId(null)
+            setEditorNodeId(null)
+            setPage(next)
+          }}
+        />
         <Suspense fallback={<PageFallback />}>
         {page === 'dashboard' ? (
         <Dashboard

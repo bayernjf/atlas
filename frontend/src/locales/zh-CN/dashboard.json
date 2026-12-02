@@ -8,5 +8,14 @@
       "harness": "契约/注册层 + Playwright Web 适配器（三层定位）已跑通",
       "enter": "进入 →"
     }
-  }
+  },
+  "groups": {
+    "produce": "生产",
+    "produceHint": "从画布到运行与人工审批的主路径。",
+    "assets": "资产",
+    "assetsHint": "流程复用的模型、模板、记忆与调度。",
+    "governance": "治理",
+    "governanceHint": "权限、审计、接入与实验管理。"
+  },
+  "primaryHint": "高频入口已固定在顶部导航，任何页面都能一键回到主路径。"
 }

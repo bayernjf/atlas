@@ -8,5 +8,14 @@
       "harness": "Contract/registry layer plus the Playwright web adapter (three-layer targeting) are up and running",
       "enter": "Enter →"
     }
-  }
+  },
+  "groups": {
+    "produce": "Production",
+    "produceHint": "The primary path from canvas to runs and human approval.",
+    "assets": "Assets",
+    "assetsHint": "Models, templates, memory, and schedules reused across flows.",
+    "governance": "Governance",
+    "governanceHint": "Permissions, audit, integrations, and experiments."
+  },
+  "primaryHint": "High-frequency entries stay in the top navigation, so every page can return to the main path in one click."
 }
