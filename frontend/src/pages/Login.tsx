@@ -54,6 +54,7 @@ export function Login({ onLoggedIn }: LoginProps) {
       style={{
         minHeight: '100vh',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         background: 'var(--atlas-color-bg-page)',

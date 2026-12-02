@@ -44,7 +44,9 @@
     "embeds": "Web embeds",
     "adapterDrafts": "Adapter crafting",
     "experiments": "A/B experiments",
-    "dashboard": "Workspace"
+    "dashboard": "Workspace",
+    "themeToDark": "Dark mode",
+    "themeToLight": "Light mode"
   },
   "button": {
     "confirm": "OK",

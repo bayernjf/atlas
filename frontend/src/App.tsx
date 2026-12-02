@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { ConfigProvider } from 'antd'
 import { logout as logoutApi } from './lib/apiClient'
 import {
@@ -10,7 +10,9 @@ import {
 } from './lib/auth'
 import { extractEmailToken } from './lib/approvals'
 import { extractEmbedToken } from './lib/embeds'
-import { antdTheme } from './theme/tokens'
+import { buildAntdTheme, type ThemeMode } from './theme/tokens'
+import { applyTheme, getInitialTheme } from './theme/mode'
+import { ThemeToggle } from './theme/ThemeToggle'
 import { useAntdLocale } from './locales/antdLocale'
 import { WorkspaceNav } from './components/WorkspaceNav'
 
@@ -83,6 +85,13 @@ function App() {
   // 打包 AV（docs/95）：首登强制改密。状态**来自服务器**（登录响应／任一业务请求的 403 code），
   // 不在 localStorage 落一份——落了就会有一个会说谎的过期副本。
   const [mustChangePassword, setMustChangePassword] = useState(false)
+  const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme)
+  const themeConfig = useMemo(() => buildAntdTheme(themeMode), [themeMode])
+  const toggleTheme = () => setThemeMode((mode) => (mode === 'dark' ? 'light' : 'dark'))
+
+  useEffect(() => {
+    applyTheme(themeMode)
+  }, [themeMode])
 
   useEffect(() => {
     const onUnauthorized = () => {
@@ -102,7 +111,7 @@ function App() {
   // 邮件深链：登录恢复逻辑之后渲染无登录独立外壳（docs/36 §6）。
   if (emailToken) {
     return (
-      <ConfigProvider theme={antdTheme} locale={antdLocale}>
+      <ConfigProvider theme={themeConfig} locale={antdLocale}>
         <Suspense fallback={<PageFallback />}>
           <EmailApproval token={emailToken} />
         </Suspense>
@@ -113,7 +122,7 @@ function App() {
   // 网页嵌入深链：/embed/{token} 公开只读面（docs/133 D76），无登录态。
   if (embedToken) {
     return (
-      <ConfigProvider theme={antdTheme} locale={antdLocale}>
+      <ConfigProvider theme={themeConfig} locale={antdLocale}>
         <Suspense fallback={<PageFallback />}>
           <Embed token={embedToken} />
         </Suspense>
@@ -130,7 +139,7 @@ function App() {
 
   if (!principal) {
     return (
-      <ConfigProvider theme={antdTheme} locale={antdLocale}>
+      <ConfigProvider theme={themeConfig} locale={antdLocale}>
         <Suspense fallback={<PageFallback />}>
           <Login
             onLoggedIn={(loggedIn) => {
@@ -139,6 +148,7 @@ function App() {
             }}
           />
         </Suspense>
+        <ThemeToggle mode={themeMode} onToggle={toggleTheme} floating />
       </ConfigProvider>
     )
   }
@@ -148,7 +158,7 @@ function App() {
   // 不经 require()，所以这个框永远不会把人关在平台外（U1143 钉住）。
   if (mustChangePassword) {
     return (
-      <ConfigProvider theme={antdTheme} locale={antdLocale}>
+      <ConfigProvider theme={themeConfig} locale={antdLocale}>
         <div style={{ minHeight: '100vh', background: 'var(--atlas-color-bg-page)' }}>
           <Suspense fallback={<PageFallback />}>
             <ForcePasswordChange
@@ -162,10 +172,12 @@ function App() {
   }
 
   return (
-    <ConfigProvider theme={antdTheme} locale={antdLocale}>
+    <ConfigProvider theme={themeConfig} locale={antdLocale}>
       <Suspense fallback={<PageFallback />}>
         <AuthenticatedShell>
         <WorkspaceNav
+          themeMode={themeMode}
+          onToggleTheme={toggleTheme}
           currentPage={page}
           onNavigate={(next) => {
             setEditorGraphId(null)

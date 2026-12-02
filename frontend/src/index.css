@@ -629,6 +629,8 @@ body,
   overflow-x: auto;
 }
 .workspace-nav-brand { flex: none; color: var(--atlas-color-primary); letter-spacing: .04em; }
+.workspace-nav .theme-toggle { margin-inline-start: auto; }
+.theme-toggle-floating { position: fixed; top: 12px; right: 12px; z-index: 1000; background: var(--atlas-color-bg-container); border: 1px solid var(--atlas-color-border); }
 .workspace-nav .ant-btn { flex: none; }
 .workspace-nav .ant-btn[aria-current="page"] { font-weight: 600; }
 .dashboard-hero { margin-bottom: 16px; }
@@ -719,3 +721,19 @@ body,
 .ant-tag-orange { color: #ad4e00; }
 .ant-tag-red { color: #a8071a; }
 .ant-tag-blue { color: #0958d9; }
+
+/* AntD 预设 Tag 的暗色文字按 tinted 背景重新提亮；默认色板在深底上只有 3.3 左右。 */
+html[data-theme="dark"] .ant-tag-blue { color: #69b1ff !important; }
+html[data-theme="dark"] .ant-tag-red { color: #ff7875 !important; }
+html[data-theme="dark"] .ant-tag-green,
+html[data-theme="dark"] .ant-tag-success { color: #95de64 !important; }
+html[data-theme="dark"] .ant-tag-orange { color: #ffc069 !important; }
+html[data-theme="dark"] .ant-tag-geekblue { color: #85a5ff !important; }
+html[data-theme="dark"] .ant-tag-volcano { color: #ff9c6e !important; }
+html[data-theme="dark"] .ant-tag-purple { color: #d3adf7 !important; }
+html[data-theme="dark"] .ant-tag-cyan { color: #5cdbd3 !important; }
+html[data-theme="dark"] .ant-tag-gold { color: #ffd666 !important; }
+html[data-theme="dark"] .ant-tag-magenta { color: #ff85c0 !important; }
+html[data-theme="dark"] .ant-tag-lime { color: #b7eb8f !important; }
+html[data-theme="dark"] .ant-tag-error { color: #ff7875 !important; }
+html[data-theme="dark"] .ant-tag-processing { color: #69b1ff !important; }
