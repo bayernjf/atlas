@@ -48,7 +48,7 @@ atlas 在令牌、焦点、异步状态上已有较好基础：`theme/tokens.ts`
 | AT-02 | 已修复 | 编辑器 ≥1440 双栏展开；1024–1439 默认展开属性面板、节点面板可折叠；≤768 两个 Sider 改为 AntD Drawer，头部提供“节点/属性”开关；移动端头部两条操作带改为单行横向滚动，主操作固定可见。 |
 | AT-03 | 已修复 | 新增 `WorkspaceNav.tsx`，登录后所有页面顶部常驻“工作台/编辑器/监控/审批”，当前项带 `aria-current="page"`；切换页面时清空编辑器上下文。 |
 | AT-04 | 已修复 | 节点标题 12→13px、分支/调试/问题辅助文本 11→12px；移动端 `.page-content`、编辑器头部按钮、节点面板项最小高度 44px。另修正 AntD Header 固定 64px 导致换行被裁切的问题。 |
-| AT-05 | 未修复（明确保留） | 本轮不做深色模式，仅提供亮色主题；`theme/tokens.ts` 的“暂不实现”注释保留。若后续需要夜间值守，按该注释补 `[data-theme="dark"]` 与 AntD `algorithm`。 |
+| AT-05 | 已修复（2026-12-02） | 新增 `darkSemanticTokens` 与 `html[data-theme="dark"]` 变量覆盖；`buildAntdTheme('dark')` 使用 AntD `darkAlgorithm`；登录页与顶部导航提供 `ThemeToggle`，选择持久化到 `atlas-theme`，首次访问跟随系统；`index.html` 首屏前置脚本消除闪烁；深色 ghost 按钮与 AntD 预设 Tag 文字补对比度。 |
 | AT-06 | 已修复 | `PageFallback` 改为与页面结构匹配的 header + block + 3 卡片骨架，带 `role="status"`、`aria-live="polite"`、`aria-label`；`prefers-reduced-motion` 下关闭动画。 |
 | AT-07 | 已修复 | `NodePanel` 节点项补 `role="button"`、`tabIndex=0`、Enter/Space 添加节点与 `aria-label`；保留拖拽；补 `:focus-visible` 2px 焦点环。 |
 
@@ -68,3 +68,18 @@ atlas 在令牌、焦点、异步状态上已有较好基础：`theme/tokens.ts`
 - Playwright 1280×900：Dashboard 3 组、18 个入口、顶部 4 项导航；编辑器双 Sider 中左栏默认折叠、右栏展开，画布 538px；axe WCAG 2A/2AA 0 violations；无 pageerror。
 - Playwright 375×812：页面 `scrollWidth=375`，导航 44px 单行，画布 458px，Sider 不渲染；打开节点 Drawer 后 13 个节点项可聚焦，Enter 成功新增节点（3→4）；axe 0 violations；无 pageerror。
 - 截图：`/tmp/atlas-dashboard.png`、`/tmp/atlas-editor-1280.png`、`/tmp/atlas-editor-375.png`。
+
+## 第五轮收口：AT-05 深色模式（2026-12-02）
+
+- 主题层：`theme/tokens.ts` 增加 `darkSemanticTokens`，覆盖页面 `#0b1220`、画布 `#0f172a`、容器 `#131c2b`、边框 `#273449`、正文 `#e6edf7`、辅助文字 `#cbd5e1`；`theme/setup.ts` 同时输出 `:root` 与 `html[data-theme="dark"]` 两段 CSS 变量。
+- AntD：`buildAntdTheme(mode)` 在 dark 下注入 `theme.darkAlgorithm`，主色 `#1668dc`（白字约 5.2:1）、链接 `#69b1ff`、辅助文字 `#9aa8bc`；ghost 按钮固定 `#ffffff`，修复深色页头“账 号”按钮 1.15:1 的问题。
+- 切换与持久化：新增 `ThemeToggle`，登录页右上角与登录后导航右侧可用，`aria-label` 明确“深色模式/浅色模式”；写入 `atlas-theme`，首次访问跟随 `prefers-color-scheme`；`index.html` 内联脚本在首屏前设置主题，无闪烁。
+- 视觉修正：登录页根容器改为纵向排列，语言切换从卡片右侧移到卡片下方；AntD 预设 Tag 在深色下统一提亮（`#d3adf7` 等），修复 3.38:1。
+- 验证：
+  - `npm run build` 通过（tsc -b + vite build）。
+  - `npm test`：77 个文件通过、1 个 bench 跳过；1039 passed、2 skipped（新增 `theme.test.ts` 4 例）。
+  - `npm run lint`：0 warnings / 0 errors。
+  - Playwright 1280×900：登录页切换后 `data-theme=dark`、`localStorage=dark`；登录后导航按钮 `aria-label=浅色模式`；刷新后首帧即 dark；切回 light 后持久化为 `light`；无 pageerror。
+  - axe WCAG 2A/2AA：深色 Dashboard 0 violations（修复前 `color-contrast` 2 节点）。
+  - 截图：`/tmp/atlas-login-light.png`、`/tmp/atlas-login-dark.png`、`/tmp/atlas-dashboard-dark.png`、`/tmp/atlas-dashboard-light.png`。
+- 提交：`feat(web): add dark theme with persisted toggle`。

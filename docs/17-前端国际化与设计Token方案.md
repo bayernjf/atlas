@@ -131,10 +131,12 @@ frontend/src/theme/setup.ts    # main.tsx 引入一次，把 semantic 注入 :ro
 - 间距：`--atlas-spacing-1..6`（4px 基线）
 - 圆角：`--atlas-radius-sm/md/lg`；字号：`--atlas-font-size-*`；层级：`--atlas-z-header/canvas/modal`
 
-### 3.4 暗色扩展点（本期不实现）
+### 3.4 暗色模式（2026-12-02 已实现）
 
-- 暗色模式通过 `[data-theme="dark"]` 选择器覆盖 **semantic 层**变量实现；primitive 不动，组件只引用 semantic。
-- 本期只保证分层结构允许该扩展，不产出暗色值、不加切换器。
+- `darkSemanticTokens` 只覆盖 semantic 层（页面/容器/画布/边框/文字/节点光晕/阴影），primitive 与组件引用不变；`setup.ts` 生成 `:root` 与 `html[data-theme="dark"]` 两段变量。
+- AntD 通过 `buildAntdTheme('dark')` 注入 `darkAlgorithm`，按钮白字主色用 `#1668dc`、链接用 `#69b1ff`；ghost 按钮固定白字，避免深色页头深底深字。
+- 切换器 `ThemeToggle` 在登录页右上角与登录后顶部导航右侧；选择写入 `atlas-theme`，首次访问跟随 `prefers-color-scheme`。
+- `index.html` 首屏内联脚本在样式加载前设置 `data-theme` 与 `color-scheme`，避免先亮后暗闪烁。
 
 ### 3.5 迁移清单（✅ 2026-09-13 已完成等价替换）
 
