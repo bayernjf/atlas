@@ -65,3 +65,9 @@ W1 起已有最小验证命令；后续按 [docs/13-测试用例清单.md](docs/
 - 前端本地预览：`cd frontend && pnpm dev`（http://localhost:5174）
 - 集成/回放/端到端：按 13 文档分层
 - 上线前四道门：见 13 文档（Demo 阶段不视为可上线）
+
+## 全局文档与 Git 规范
+
+- Git 分支、提交、PR：遵循 [`bayjf/docs/GIT-CONVENTION.md`](../bayjf/docs/GIT-CONVENTION.md)。
+- 文档目录、命名、handoff 与归档：遵循 [`bayjf/docs/DOC-CONVENTION.md`](../bayjf/docs/DOC-CONVENTION.md)。
+- 本仓文档入口：[`docs/README.md`](docs/README.md)。
