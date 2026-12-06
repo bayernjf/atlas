@@ -258,7 +258,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2,<2" },
     { name = "litellm", specifier = ">=1.100,<2" },
     { name = "mcp", specifier = ">=2,<3" },
-    { name = "model-hub-client", git = "https://github.com/bayernjf/model-hub.git?subdirectory=clients%2Fpython&tag=v0.2.0" },
+    { name = "model-hub-client", git = "https://github.com/bayernjf/model-hub.git?subdirectory=clients%2Fpython&tag=python-client-v0.3.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.19.1" },
     { name = "pgvector", specifier = ">=0.5" },
     { name = "playwright", specifier = ">=1.62" },
@@ -1745,8 +1745,8 @@ wheels = [
 
 [[package]]
 name = "model-hub-client"
-version = "0.2.0"
-source = { git = "https://github.com/bayernjf/model-hub.git?subdirectory=clients%2Fpython&tag=v0.2.0#10caa2be3174a5fc1b95d7370ec33cf3cf1ca8b0" }
+version = "0.3.0"
+source = { git = "https://github.com/bayernjf/model-hub.git?subdirectory=clients%2Fpython&tag=python-client-v0.3.0#d764a436887df6782a60e48e40301d4bdf20d24f" }
 
 [[package]]
 name = "multidict"

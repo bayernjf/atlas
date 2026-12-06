@@ -1714,6 +1714,7 @@ from atlas.api.routers import (  # noqa: E402
     embeds as embeds_routes,
     agents as agents_routes,
     auth as auth_routes,
+    model_hub_sso as model_hub_sso_routes,
     graphs as graphs_routes,
     experiments as experiments_routes,
     templates as templates_routes,
@@ -1735,6 +1736,7 @@ app.include_router(adapters_routes.router)
 app.include_router(embeds_routes.router)
 app.include_router(agents_routes.router)
 app.include_router(auth_routes.router)
+app.include_router(model_hub_sso_routes.router)
 app.include_router(graphs_routes.router)
 app.include_router(experiments_routes.router)
 app.include_router(templates_routes.router)

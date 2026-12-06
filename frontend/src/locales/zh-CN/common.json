@@ -81,7 +81,8 @@
         "tenantA": "演示企业 A（t1）",
         "tenantB": "演示企业 B（t2）",
         "accountLine": "{{user}} / {{pass}}（{{role}}）"
-      }
+      },
+      "modelHub": "用 model-hub 账号登录"
     },
     "session": {
       "logout": "退出登录"

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Form, Input, Space, Typography } from 'antd'
 import { login } from '../lib/apiClient'
 import type { Principal } from '../lib/auth'
@@ -35,6 +35,8 @@ export function Login({ onLoggedIn }: LoginProps) {
   const { t, i18n } = useTranslation()
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // model-hub 统一身份：后端只回 enabled 布尔值，未配置就不渲染入口
+  const [hubSso, setHubSso] = useState(false)
 
   async function handleFinish(values: { username: string; password: string }) {
     setSubmitting(true)
@@ -48,6 +50,21 @@ export function Login({ onLoggedIn }: LoginProps) {
       setSubmitting(false)
     }
   }
+
+  useEffect(() => {
+    let alive = true
+    fetch('/api/auth/model-hub/status')
+      .then((res) => (res.ok ? res.json() : { enabled: false }))
+      .then((data: { enabled?: boolean }) => {
+        if (alive) setHubSso(Boolean(data.enabled))
+      })
+      .catch(() => {
+        if (alive) setHubSso(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   return (
     <div
@@ -88,6 +105,15 @@ export function Login({ onLoggedIn }: LoginProps) {
             {t('auth.login.submit')}
           </Button>
         </Form>
+        {hubSso && (
+          <Button
+            block
+            style={{ marginTop: 12 }}
+            href="/api/auth/model-hub/login"
+          >
+            {t('auth.login.modelHub')}
+          </Button>
+        )}
         <Space orientation="vertical" size={4} style={{ marginTop: 20, width: '100%' }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {t('auth.login.seedHintTitle')}

@@ -81,7 +81,8 @@
         "tenantA": "Demo company A (t1)",
         "tenantB": "Demo company B (t2)",
         "accountLine": "{{user}} / {{pass}} ({{role}})"
-      }
+      },
+      "modelHub": "Sign in with model-hub"
     },
     "session": {
       "logout": "Sign out"
