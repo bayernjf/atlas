@@ -31,6 +31,16 @@ def _hub_url() -> str:
     return (os.environ.get("ATLAS_MODEL_HUB_URL") or "http://127.0.0.1:8791").rstrip("/")
 
 
+def _hub_public_url() -> str:
+    """Browser-reachable hub origin for the authorize redirect.
+
+    Inside Docker ``ATLAS_MODEL_HUB_URL`` is typically a service name; the
+    authorize leg is a browser navigation, while the code exchange stays on the
+    internal URL.
+    """
+    return (os.environ.get("ATLAS_MODEL_HUB_PUBLIC_URL") or _hub_url()).rstrip("/")
+
+
 def _project_token() -> str:
     # 优先专用变量；否则复用产品侧早已配好的 MODEL_HUB_TOKEN（同一个项目 token）。
     return os.environ.get("ATLAS_MODEL_HUB_PROJECT_TOKEN") or os.environ.get(
@@ -50,9 +60,9 @@ def _secure(request: Request) -> bool:
     return _public_url(request).startswith("https://")
 
 
-def _client(request: Request) -> SsoClient:
+def _client(request: Request, *, browser: bool = False) -> SsoClient:
     return SsoClient(
-        hub_url=_hub_url(),
+        hub_url=_hub_public_url() if browser else _hub_url(),
         project_token=_project_token(),
         self_slug=os.environ.get("ATLAS_MODEL_HUB_CLIENT_ID", "atlas"),
         redirect_uri=f"{_public_url(request)}/api/auth/model-hub/callback",
@@ -90,7 +100,7 @@ def login(request: Request) -> RedirectResponse:
         ).encode()
     ).rstrip(b"=").decode()
     response = RedirectResponse(
-        _client(request).authorize_url(state, code_challenge=pkce.challenge), status_code=302
+        _client(request, browser=True).authorize_url(state, code_challenge=pkce.challenge), status_code=302
     )
     # SameSite=Lax：浏览器从 hub 顶层导航回来时仍会带上这个 cookie。
     response.set_cookie(
