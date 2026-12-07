@@ -17,3 +17,7 @@ services:
       # git-ignored .env, never in this file.
       MODEL_HUB_URL: http://model-hub:8791
       MODEL_HUB_TOKEN: ${MODEL_HUB_TOKEN:-}
+      # SSO 的 token 兑换也走内部服务名（.env 里的 127.0.0.1:8791 在容器内
+      # 指向容器自己），authorize 跳转则用宿主机可解析的回环地址。
+      ATLAS_MODEL_HUB_URL: http://model-hub:8791
+      ATLAS_MODEL_HUB_PUBLIC_URL: http://127.0.0.1:8791
