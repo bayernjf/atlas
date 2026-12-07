@@ -381,7 +381,22 @@ def report_usage(
         resp.read()
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning("hub usage report failed: %s", exc)
+        # 4xx 是 hub 拒收（feature 不在枚举、token 失效、body 不合法），是我们
+        # 发了不该发的东西；5xx/网络是 transport。两者都必须在日志里可见带 body，
+        # 否则整条账本会静默丢掉而不留任何线索。
+        status = getattr(exc, "code", None)
+        body = ""
+        if status is not None:
+            try:
+                body = exc.read().decode("utf-8", "replace")[:500]
+            except Exception:  # noqa: BLE001
+                body = ""
+        if status is not None and 400 <= int(status) < 500:
+            logger.error(
+                "hub usage report rejected: HTTP %s %s", status, body or str(exc)
+            )
+        else:
+            logger.warning("hub usage report failed: %s %s", exc, body)
         return False
 
 

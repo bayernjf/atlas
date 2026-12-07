@@ -419,6 +419,21 @@ def complete_with_usage(
     }
 
 
+# hub 的 feature 是封闭枚举（27 个低基数标签），caller 是 atlas 内部的调用点
+# 名，两者不是一回事：`condition_llm`、`cycle_judge` 直接发过去必然 400，而外层
+# 的日志只有 debug 级，整条账本会静默归零。这张表把内部 caller 收敛到 hub 认的
+# 标签；不在表里的 caller 一律落 `chat`，宁可粗也不丢。
+_HUB_FEATURE_BY_CALLER = {
+    "ai_decision": "ai_decision",
+    "cycle_judge": "judge",
+    "condition_llm": "analysis",
+}
+
+
+def _hub_feature(caller: str) -> str:
+    return _HUB_FEATURE_BY_CALLER.get(caller, "chat")
+
+
 def _report_usage_to_hub(
     *,
     assignment_id: str,
@@ -428,7 +443,7 @@ def _report_usage_to_hub(
     output_tokens: int,
     billing_source: str,
 ) -> None:
-    """后台线程回报 hub 用量（不阻塞调用；任何失败静默）。"""
+    """后台线程回报 hub 用量（不阻塞调用；失败的可见性由 hub.report_usage 负责）。"""
     from atlas.llm import hub as _hub
 
     projection = _hub.load_projection()
@@ -438,6 +453,7 @@ def _report_usage_to_hub(
             (m.provider for m in projection.models if m.assignment_id == assignment_id),
             "",
         )
+    hub_feature = _hub_feature(feature)
 
     def _run() -> None:
         try:
@@ -445,12 +461,14 @@ def _report_usage_to_hub(
                 assignment_id=assignment_id,
                 model=model,
                 provider=provider,
-                feature=feature,
+                feature=hub_feature,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 billing_source=billing_source,
             )
         except Exception:  # noqa: BLE001
-            logger.debug("hub usage background report failed", exc_info=True)
+            # report_usage 自己已 catch 并分 4xx/5xx 记日志；走到这里说明是它
+            # 之外的意外（如投影解析），同样不能是 debug。
+            logger.error("hub usage background report failed", exc_info=True)
 
     threading.Thread(target=_run, name="atlas-hub-usage", daemon=True).start()
