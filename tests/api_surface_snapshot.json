@@ -1,5 +1,5 @@
 {
- "route_count": 216,
+ "route_count": 219,
  "routes": [
   [
    "DELETE",
@@ -155,6 +155,21 @@
    "GET",
    "/api/auth/me",
    "me"
+  ],
+  [
+   "GET",
+   "/api/auth/model-hub/callback",
+   "callback"
+  ],
+  [
+   "GET",
+   "/api/auth/model-hub/login",
+   "login"
+  ],
+  [
+   "GET",
+   "/api/auth/model-hub/status",
+   "status"
   ],
   [
    "GET",
@@ -1082,6 +1097,6 @@
    "update_user_template"
   ]
  ],
- "openapi_sha256": "51a52838369550d5cdc202f56cfdd49013c8fb7632397f8f1707276db7e8388a",
- "openapi_path_count": 168
+ "openapi_sha256": "a09f01bba0a8c327e0c61e3a2b3c492b92935280779c829d90e059862883f2a9",
+ "openapi_path_count": 171
 }

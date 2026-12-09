@@ -51,8 +51,8 @@ Atlas 是一个**可视化 Agent 工作流（运营体）编排平台**。使用
 
 ```bash
 docker compose up --build
-# http://localhost:8000  → 登录页：admin-a / admin123（演示企业 A 的管理员）
-# 登录后点「打开流程编辑器」；模拟商家控制台在 http://localhost:8000/demo/shop（demo / demo）
+# http://localhost:3021  → 登录页：admin-a / admin123（演示企业 A 的管理员）
+# 登录后点「打开流程编辑器」；模拟商家控制台在 http://localhost:3021/demo/shop（demo / demo）
 ```
 
 - 登录档位缺省 `dev` ⇒ 播四个种子账号（`admin-a`/`operator-a`/`viewer-a` 口令 `*123`，另一租户 `admin-b`），演示面全开。
@@ -75,8 +75,8 @@ uv sync --locked --extra dev                                         # 后端环
 cd frontend && pnpm install && cd ..                               # 前端依赖
 
 cp .env.example .env                       # 首次：按需填 DATABASE_URL 与 LLM 三键
-.venv/bin/uvicorn atlas.api.main:app --reload --env-file .env --port 8000
-cd frontend && pnpm dev                    # 编辑器 http://localhost:5174（/api 代理到 8000）
+.venv/bin/uvicorn atlas.api.main:app --reload --env-file .env --port 3021
+cd frontend && pnpm dev                    # 编辑器 http://localhost:3020（/api 代理到 3021）
 ```
 
 - 用 PG 档跑集成测试时起一个本地库并应用迁移（`db/migrations/` 58 条，按序号执行或用 `scripts/ops/apply_migrations.py`）：
@@ -102,7 +102,7 @@ ATLAS_ADMIN_BOOTSTRAP_PASSWORD=<过口令策略>       # prod 只播各租户 AD
 
 - 三把密钥也支持 `<NAME>_FILE` 文件形态注入（`_FILE` 优先；指向不存在的文件即判缺失，**绝不回退环境变量**）。
 - prod 档下演示模拟面（`/demo/shop`、`/api/demo/*`）与 `/docs`·`/openapi.json` 一律 404；要对外演示显式设 `ATLAS_ENABLE_DEMO_MOCK=1`（一处开全部，没有按路由细粒度）。
-- 网络边界（域名／TLS）由 compose profile `edge` 的 Caddy 提供：先在 `deploy/Caddyfile` 把站点地址改成你的真实域名（DNS 指向本机，Caddy 自动申请/续期证书；本地无域名联调就写 `:80` 仅 HTTP），再 `docker compose --profile edge up -d`。启用后建议去掉 atlas 的 `8000:8000` 映射，只让 Caddy 对外暴露 80/443。可观测面（Prometheus 9090／Grafana 3000）在 profile `observability`。
+- 网络边界（域名／TLS）由 compose profile `edge` 的 Caddy 提供：先在 `deploy/Caddyfile` 把站点地址改成你的真实域名（DNS 指向本机，Caddy 自动申请/续期证书；本地无域名联调就写 `:80` 仅 HTTP），再 `docker compose --profile edge up -d`。启用后建议去掉 atlas 的 `3022:8000` 映射，只让 Caddy 对外暴露 80/443。可观测面（Prometheus 9090／Grafana 3000）在 profile `observability`。
 
 ### 三条运行期须知
 

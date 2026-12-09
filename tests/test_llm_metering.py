@@ -220,3 +220,18 @@ def test_reset_clears_records():
     store.reset()
     assert store.list_recent() == []
     assert store.summarize() == []
+
+
+def test_hub_feature_maps_internal_callers_onto_the_closed_enum():
+    """hub 的 feature 是封闭枚举，caller 是 atlas 的内部调用点名。
+
+    直接发 caller（`condition_llm`、`cycle_judge`）必 400，而那一层的日志
+    只有 debug 级，整条账本会静默归零——loom 和 kit 都栽在同一个形状上。
+    """
+    from atlas.llm.metering import _hub_feature
+
+    assert _hub_feature("ai_decision") == "ai_decision"
+    assert _hub_feature("cycle_judge") == "judge"
+    assert _hub_feature("condition_llm") == "analysis"
+    # 未知 caller 收敛到粗标签，绝不把内部名字发给封闭枚举。
+    assert _hub_feature("brand_new_skill") == "chat"

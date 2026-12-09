@@ -118,7 +118,7 @@ scrape_configs:
 
 ```bash
 docker compose --profile observability up -d --build
-# Prometheus  http://localhost:9090  （抓 atlas:8000/metrics，15s，保留 15d）
+# Prometheus  http://localhost:8712  （抓 atlas:8000/metrics，15s，保留 15d）
 # Grafana      http://localhost:3000  （admin / GRAFANA_ADMIN_PASSWORD）
 ```
 
