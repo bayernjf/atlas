@@ -421,7 +421,7 @@ export function Connections({ principal, onLogout, onBack }: ConnectionsProps) {
           <Form.Item label={t('form.redirectUri')} extra={t('form.redirectUriHint')}>
             <Input
               value={draft.redirectUri}
-              placeholder="http://localhost:8000/connections/callback"
+              placeholder="http://localhost:3021/connections/callback"
               onChange={(e) => patchDraft({ redirectUri: e.target.value })}
             />
           </Form.Item>
