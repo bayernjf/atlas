@@ -45,7 +45,7 @@ services:
     deploy:
       replicas: 1
     ports:
-      - "3022:8000"
+      - "127.0.0.1:3022:8000"
     environment:
       ATLAS_STORAGE_BACKEND: pg
       DATABASE_URL: postgresql+psycopg://atlas:atlas@db:5432/atlas
