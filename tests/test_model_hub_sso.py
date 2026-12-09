@@ -60,7 +60,7 @@ def test_login_returns_404_without_project_token(monkeypatch):
 def test_login_redirects_with_pkce_and_state_cookie(monkeypatch):
     monkeypatch.setenv("ATLAS_MODEL_HUB_PROJECT_TOKEN", "ptok")
     fake = _FakeClient(_token_set())
-    monkeypatch.setattr(mh, "_client", lambda request: fake)
+    monkeypatch.setattr(mh, "_client", lambda request, **kwargs: fake)
 
     res = anon.get("/api/auth/model-hub/login", follow_redirects=False)
     assert res.status_code == 302
@@ -102,7 +102,7 @@ def test_callback_rejects_expired_state(monkeypatch):
 def test_callback_issues_atlas_session(monkeypatch):
     monkeypatch.setenv("ATLAS_MODEL_HUB_PROJECT_TOKEN", "ptok")
     fake = _FakeClient(_token_set())
-    monkeypatch.setattr(mh, "_client", lambda request: fake)
+    monkeypatch.setattr(mh, "_client", lambda request, **kwargs: fake)
 
     state = base64.urlsafe_b64encode(
         json.dumps(
