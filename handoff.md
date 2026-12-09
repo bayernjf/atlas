@@ -8,6 +8,7 @@
 <!-- tier0:todos v1 -->
 | id | title | status | priority | owner | next | evidence | updated |
 |---|---|---|---|---|---|---|---|
+| A-14 | CI 两处常红：mypy 3 errors + PG integration 2 用例 | open | p2 | self | ① `Type check (mypy)` 3 errors 全在 `src/atlas/llm/hub.py`：`:388` 与 `:393` 把 `str` 赋给 `dict[str, object]`、`:391` 对 `Exception` 调 `.read()`（model-hub 客户端调用路径的类型收窄没跟上）；② `Backend PG integration` 失败在 `tests/test_env_surface_parity.py:85`（断言）与 `tests/test_model_hub_sso.py:65`（HTTP 请求异常） | `gh run 48213236327`（2026-12-09）、`gh run 47853679028`（2026-12-07，同样两 job） | 2026-12-09 |
 <!-- /tier0:todos -->
 
 > 当前无活跃待办；A-06/A-07/A-08/A-13 已完成。A-09～A-12 仍登记在 bayjf 按序清单（仅文档登记）。
