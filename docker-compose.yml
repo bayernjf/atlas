@@ -45,7 +45,7 @@ services:
     deploy:
       replicas: 1
     ports:
-      - "3022:8000"
+      - "127.0.0.1:3022:8000"
     environment:
       ATLAS_STORAGE_BACKEND: pg
       DATABASE_URL: postgresql+psycopg://atlas:atlas@db:5432/atlas
@@ -94,6 +94,7 @@ services:
       ATLAS_MODEL_HUB_URL: ${ATLAS_MODEL_HUB_URL:-}
       ATLAS_MODEL_HUB_PROJECT_TOKEN: ${ATLAS_MODEL_HUB_PROJECT_TOKEN:-}
       ATLAS_MODEL_HUB_CLIENT_ID: ${ATLAS_MODEL_HUB_CLIENT_ID:-atlas}
+      ATLAS_MODEL_HUB_PUBLIC_URL: ${ATLAS_MODEL_HUB_PUBLIC_URL:-}
       ATLAS_AUDIT_RING: ${ATLAS_AUDIT_RING:-}
       # /api/ 写请求体上限（2026-11-02 评审 P2-4），缺省空＝代码默认 2 MiB。
       ATLAS_MAX_BODY_BYTES: ${ATLAS_MAX_BODY_BYTES:-}
