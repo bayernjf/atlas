@@ -385,18 +385,18 @@ def report_usage(
         # 发了不该发的东西；5xx/网络是 transport。两者都必须在日志里可见带 body，
         # 否则整条账本会静默丢掉而不留任何线索。
         status = getattr(exc, "code", None)
-        body = ""
-        if status is not None:
+        err_body = ""
+        if isinstance(exc, request.HTTPError):
             try:
-                body = exc.read().decode("utf-8", "replace")[:500]
+                err_body = exc.read().decode("utf-8", "replace")[:500]
             except Exception:  # noqa: BLE001
-                body = ""
+                err_body = ""
         if status is not None and 400 <= int(status) < 500:
             logger.error(
-                "hub usage report rejected: HTTP %s %s", status, body or str(exc)
+                "hub usage report rejected: HTTP %s %s", status, err_body or str(exc)
             )
         else:
-            logger.warning("hub usage report failed: %s %s", exc, body)
+            logger.warning("hub usage report failed: %s %s", exc, err_body)
         return False
 
 
