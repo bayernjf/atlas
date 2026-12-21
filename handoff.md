@@ -3,15 +3,15 @@
 ## 待办登记（标准）
 
 > 本段是本产品唯一活跃待办入口；详细背景见下方原有章节。完成一项改 `[x]`，并在“最近变更 / Recently shipped”留证据。
-> 最近同步：2026-12-10
+> 最近同步：2026-12-21
 
 <!-- tier0:todos v1 -->
 | id | title | status | priority | owner | next | evidence | updated |
 |---|---|---|---|---|---|---|---|
-| A-14 | CI 两处常红：mypy 3 errors + PG integration 2 用例 | open | p2 | self | **本地已修（2026-12-10，`69a8618`/`51eefc7`/`eabcac2`）**，剩 push 后 CI 复验。订正原诊断：② 里 `test_model_hub_sso` 的失败**不是 HTTP 请求异常**，是测试替身签名漂移（`_client(..., browser=True)` vs `lambda request:`）；`test_env_surface_parity` 的根因是主 `docker-compose.yml` 漏透传 `ATLAS_MODEL_HUB_PUBLIC_URL` | 本地门：`mypy` 261 files / 0 issues、`ruff` 全绿、两测试文件 11 passed、后端全量 3151 passed／224 skipped（唯一失败＝`test_handoff_integrity` 6>5，已随归档修掉）；CI 未见新 run（未 push） | 2026-12-10 |
+| A-14 | CI 两处常红：mypy 3 errors + PG integration 2 用例 | done | p2 | self | **已完成（2026-12-21 复核）**：修复提交 `69a8618`/`51eefc7`/`eabcac2` 已推送 dev（`a1f4abd`）并随 PR #197 合入 main（`f31ca0a`），dev 与 main CI 均全绿 | dev CI `gh run 48383234668`（4 job 全 success）；main CI `gh run 48385848267`（success）；本地门：`mypy` 261 files / 0 issues、`ruff` 全绿、两测试文件 11 passed | 2026-12-21 |
 <!-- /tier0:todos -->
 
-> 当前 1 项 open：**A-14**（本地三处已修，剩「push 后 CI 复验」一步；本仓按 AGENTS.md 不 push，等 owner 授权）。A-06/A-07/A-08/A-13 已完成。A-09～A-12 仍登记在 bayjf 按序清单（仅文档登记）。
+> 当前 0 项 open：**A-14** 已于 2026-12-21 复核收口（修复提交随 PR #197 合入 main，dev/main CI 全绿）。A-06/A-07/A-08/A-13 已完成。A-09～A-12 仍登记在 bayjf 按序清单（仅文档登记）。
 
 ### 已完成（历史）
 
@@ -375,7 +375,7 @@ AE. ✅ **打包 AE＝condition LLM 分支置信度阈值＋上下文字段级�
 159. ✅ **1.2 执行段落地＝refund 腿不再 BLOCKED「执行段未实现」（2026-10-12，用户「收口 B 档 1.2 判据」授权自推；零产品码改动、零迁移；未 push）**（2026-10-12 收口）— 详情见归档 [docs/handoff-archive-2026-10-13.md §二「Active #159」](docs/handoff-archive-2026-10-13.md)
 160. ✅ **五个缺省安全切片＋一处部署补漏收口（2026-10-12，承接用户「1、2、3 和 D65/D35/D29 搞一下」；批 A–E 落码＋批 F 文档；9 commit 全部未 push；权威 docs/08 §八 2026-10-12 收口块、CHANGELOG 同期条目）**（2026-10-12 收口（commit `80e47ed0`）— 详情见归档 [docs/handoff-archive-2026-10-13.md §二「Active #160」](docs/handoff-archive-2026-10-13.md)
 ## Recently shipped（最近变更；只留最近 5 条）
-✅ **清 A-14 两处 CI 常红（2026-12-10，owner「那你看看咋搞吧」授权；三原子 `69a8618`/`51eefc7`/`eabcac2`；未 push）** ① mypy 3 errors：`hub.py` `report_usage` 的 `body` 先绑请求载荷 dict 再被赋字符串、`exc.read()` 打在裸 `Exception` 上 ⇒ 局部改名 `err_body` ＋ 收窄到 `request.HTTPError`，行为不变（4xx 仍 error 级带 body、其余 warning）。② `ATLAS_MODEL_HUB_PUBLIC_URL` 被 `model_hub_sso._hub_public_url()` 读取，只有 `docker-compose.local.yml` 透传、主 `docker-compose.yml` 漏 ⇒ 补一行 `${ATLAS_MODEL_HUB_PUBLIC_URL:-}`（U1158 parity 门只因主 compose 缺失而红，根因是 `f078cc1` 新增变量时没同步部署面）。③ `test_model_hub_sso.py` 两处 monkeypatch 假 client 仍收单参、生产侧已改 `_client(request, *, browser=False)` ⇒ 改 `lambda request, **kwargs:`；**A-14 原记的「HTTP 请求异常」是误判，真因是测试替身签名漂移，生产代码本来就对**。门（实跑，本机 `.venv`）：`mypy` **261 files / 0 issues**；`ruff check src tests` 全绿；`pytest tests/test_model_hub_sso.py tests/test_env_surface_parity.py` **11 passed**；后端全量 **3151 passed／224 skipped**，**唯一失败＝`test_handoff_integrity.py::test_recently_shipped_keeps_at_most_five`（6 条 > 5，先于本批就红，已在本条随附的归档里修掉）**。CI 复验待 push。
+✅ **清 A-14 两处 CI 常红（2026-12-10 修复；2026-12-21 CI 复核收口，owner「那你看看咋搞吧」授权；三原子 `69a8618`/`51eefc7`/`eabcac2`）** ① mypy 3 errors：`hub.py` `report_usage` 的 `body` 先绑请求载荷 dict 再被赋字符串、`exc.read()` 打在裸 `Exception` 上 ⇒ 局部改名 `err_body` ＋ 收窄到 `request.HTTPError`，行为不变（4xx 仍 error 级带 body、其余 warning）。② `ATLAS_MODEL_HUB_PUBLIC_URL` 被 `model_hub_sso._hub_public_url()` 读取，只有 `docker-compose.local.yml` 透传、主 `docker-compose.yml` 漏 ⇒ 补一行 `${ATLAS_MODEL_HUB_PUBLIC_URL:-}`（U1158 parity 门只因主 compose 缺失而红，根因是 `f078cc1` 新增变量时没同步部署面）。③ `test_model_hub_sso.py` 两处 monkeypatch 假 client 仍收单参、生产侧已改 `_client(request, *, browser=False)` ⇒ 改 `lambda request, **kwargs:`；**A-14 原记的「HTTP 请求异常」是误判，真因是测试替身签名漂移，生产代码本来就对**。门（实跑，本机 `.venv`）：`mypy` **261 files / 0 issues**；`ruff check src tests` 全绿；`pytest tests/test_model_hub_sso.py tests/test_env_surface_parity.py` **11 passed**；后端全量 **3151 passed／224 skipped**，**唯一失败＝`test_handoff_integrity.py::test_recently_shipped_keeps_at_most_five`（6 条 > 5，先于本批就红，已在本条随附的归档里修掉）**。CI 复核（2026-12-21）：提交已推送 dev（`a1f4abd`）并随 PR #197 合入 main（`f31ca0a`）；dev CI run `48383234668` 4 job 全 success，main CI run `48385848267` success；A-14 关账。
 ✅ **端口收口：容器宿主口由 `0.0.0.0:3022` 改绑 `127.0.0.1:3022`（2026-12-09，按 bayjf `PORT-CONVENTION.md` §R5）** `atlas/docker-compose.yml` 的 `ports` 改成 `127.0.0.1:3022:8000`，容器按原 `docker-compose.yml + docker-compose.local.yml` 组合重建；重建后 `/` 仍 200、`up{job="atlas"}` 仍 1，端口号未变、只收绑定地址。未提交。
 ✅ **fix(test)：H4 影子存储 PG 档过期断言＋全栈 PG 跨文件清库污染，两条同日修掉（2026-10-12，AQ 落码后干净 pgvector:pg16 容器复验抓出；`7392c58`/`8cfc362`＋docs 两原子；docs/61 勘误；均改测试基建不改产品；未 push）** ① `test_shadow_mode.py` 一条自 2026-09-25 H4（`2bb6d3c6`）起被 `ATLAS_STORAGE_BACKEND=pg` skipif 挡住从未执行的旧断言，仍判 PG 档 shadow_store 是进程内 `ShadowStore`，与 registry 实际注入的 `PgShadowStore`（迁移 028）矛盾；改 `isinstance(..., PgShadowStore)`＋更名，只守装配接线。② 同次全栈 PG 门 shadow setup 阶段 login 401→`KeyError:'token'`，初判口令污染经两轮二分更正：`test_retention_pg_integration.py` module 级 `_cleanup()` 枚举 `pg_tables` 无差别 DELETE 全表、删掉 seed 的共享 `iam_users`；照 `test_storage_pg_integration.py` 先例改为只清测试租户 `rt` 的七张表行。**门（干净临时 pgvector:pg16 库 @5433，跑完即删）**：全栈 PG 全量 **114 passed／0 failed**（修复前 113＋1 setup error）；默认门 retention 7 skipped、shadow 23/1 不变。
 ✅ **打包 AQ 落码收口＝D66 跨端 codegen，节点输出根键前端不再手抄（2026-10-12 承接「按你建议来搞」→「1」；同日立项＋落码；docs/124 §9，ADR T35 方案 a，U1367–U1372 转正式；三原子 `cee64e3`/`c1aa9b5`/`b7206d1`，未 push）** 事实流＝`graph/node_outputs.project_static_outputs()` 唯一权威 → `scripts/dev/gen_node_outputs_ts.py`（stdlib、确定性 render）→ `frontend/src/lib/schemas/generated/nodeOutputs.ts`（入仓、DO NOT EDIT）→ `scope.ts` import＋同名 re-export（消费点零改；纯 re-export 不进文件内作用域，tsc 抓 5×TS2304 后补 import，教训记 docs/124 §9）。后端测试 import 同一 render() 逐字节守产物新鲜度（反向门实测尾加 `// tamper` 即红）；跨端对拍源与前端 nodeSchemas 11 类普通节点对拍均切生成物，trigger/tool_call 留 `SPECIAL_CASE_OUTPUT_KEYS`。v1 不生成完整 x-outputSchema（单源只有键名无 type/description），方案 b（前端 build 依赖 Python）/c（运行时契约端点）已否决，重开判据 docs/124 §8。门：后端 2703/181（首跑 4 failed 全沙箱 DNS 拦 example.com，提权复跑 4 passed）、分域 node_output_contract 5＋ref_validation 20；前端 vitest 993/2＋oxlint 0/0＋tsc 0＋build 过，全程零 Python。**D66 整体闭合**；零迁移/零新依赖/零端点。
@@ -389,7 +389,8 @@ AE. ✅ **打包 AE＝condition LLM 分支置信度阈值＋上下文字段级�
 
 - 起点：dev `146dc15` 的 CI run `48223170187`（2026-12-09 03:44Z）四 job 中两红——`Backend pytest` 挂在 **Type check (mypy)** 步骤（`hub.py:388/391/393` 3 errors），`Backend PG integration` 挂在 **Run PG + browser integration tests**（`test_env_surface_parity.py:85` 缺 `ATLAS_MODEL_HUB_PUBLIC_URL`、`test_model_hub_sso.py` 的 `browser` kwarg TypeError）；main 侧 `48223160271`/`48213063409` 同红，红灯自 `47853679028`（12-07）起未消。
 - 门（2026-12-10 本机实跑）：`.venv/bin/mypy` → **Success: no issues found in 261 source files**；`.venv/bin/ruff check src tests` → **All checks passed**；`.venv/bin/pytest tests/test_model_hub_sso.py tests/test_env_surface_parity.py -q` → **11 passed**；`.venv/bin/pytest -q` → **3151 passed／224 skipped／1 failed**，唯一失败为 `test_handoff_integrity.py::test_recently_shipped_keeps_at_most_five`（6 条 > 5，本次已滚出两条至 `docs/handoff-archive-2026-12-10.md`）。
-- 未做/未声称：PG 容器档与浏览器集成未在本机重跑（需起 PG）；CI 绿灯未验证（未 push）。
+- 当时未做/未声称（2026-12-10）：PG 容器档与浏览器集成未在本机重跑（需起 PG）；CI 绿灯未验证（未 push）。
+- 2026-12-21 复核收口：提交已推送 dev（`a1f4abd`）并随 PR #197 合入 main（`f31ca0a`）；dev CI run `48383234668` 的 4 个 job（Backend pytest / Backend PG integration / Secret scan / Frontend vitest + build）与 main CI run `48385848267` 均 success；A-14 关账。
 
 ### 2026-11-28 dev CI 红修复：ruff F401 未用导入（`f8eec2c`）
 
