@@ -58,6 +58,8 @@ Atlas 是 AI 运营体（Agent）编排平台：以 **Harness（能力接入）/
 
 **文档地图（按场景怎么读 + 治理规则）**：[docs/00-文档索引与治理.md](docs/00-文档索引与治理.md) 是单一事实源与 AI 工作入口，本区只做直达索引：
 
+* [docs/145-Python后端迁移TypeScript方案-2026-12-22.md](docs/145-Python后端迁移TypeScript方案-2026-12-22.md) — **Python 后端迁移 TypeScript 方案（2026-12-22 讨论稿，未立项）**：目标 Node 24 + Fastify/Zod + pg/Kysely；保留 PG/SQLite、61 个 SQL migration、API/SSE、AES-GCM/scrypt、图运行兼容；S0–S6 切片与跨语言夹具/回滚口径；不阻塞第三部分 MVP，建议 loom 先行
+
 * [docs/01-PRD-产品需求规格.md](docs/01-PRD-产品需求规格.md) — 产品概念（Harness/Graph/Loop 定义、全场景图谱、DIY 机制）+ 产品定义 + Demo 范围
 * [docs/02-技术架构设计.md](docs/02-技术架构设计.md) — 三位一体架构、系统分层、技术选型、组件全景
 * [docs/03-数据模型与Schema-契约索引.md](docs/03-数据模型与Schema-契约索引.md) — 全部 Schema 位置速查与字段概览
