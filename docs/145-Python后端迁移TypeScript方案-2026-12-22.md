@@ -1,16 +1,18 @@
 # Atlas Python 后端迁移 TypeScript 方案（2026-12-22）
 
-> 状态：**方案讨论稿 / 未立项、未开工**。本文只定义迁移设计与验收口径，不改代码、不改依赖、不触发排期。
+> 状态：**方案讨论稿 / 未立项、未开工；本稿为收敛版（2026-12-22），此前追加的「评审意见 / 优化建议」已并入正文，不再单独堆附录**。本文只定义迁移设计与验收口径，不改代码、不改依赖、不触发排期。
 > 范围：`atlas` 后端 Python（`src/atlas/`、`tests/`）→ TypeScript/Node；`frontend/` 不改写。
-> 关联：姊妹方案见 loom 仓 `docs/34_Python后端迁移TypeScript方案-2026-12-22.md`。建议 **loom 先行做样板，atlas 后迁**；本迁移不阻塞 Tier 0 第三部分 MVP（接入底座走 HTTP/MCP/A2A，与实现语言无关）。
-> 决策原则：先兼容、后替换；一次只迁移一个垂直切片；迁移期间不夹带新功能、不顺手处理 `docs/14` / `docs/126` / A-xx 待办。
+> 关联：姊妹方案见 loom 仓 `docs/34_Python后端迁移TypeScript方案-2026-12-22.md`；配套 spike 实施方案见本仓 `docs/146-S0技术验证spike实施方案-2026-12-22.md`；组合级待办 `T0-PY` 见 bayjf 仓 `docs/tier0/handoff.md`。
+> 排序约束（owner 2026-12-22）：atlas / loom 完成去 Python 前**不得迭代其他任务**（含 Tier 0 第三部分 MVP 接入）；**Loom L0 → Atlas S0 是下一项工作**。本约束取代此前「排在第三部分之后 / 时机待拍板 / 本迁移不是前置条件」的口径。
+> 决策原则：先兼容、后替换；一次只迁移一个垂直切片；迁移期间不夹带新功能、不顺手处理 `docs/14` / `docs/126` / A-xx 待办；**验收终点是彻底去 Python，「半迁移」不是合法终点**。
 
 ## 1. 结论先行
 
 - **技术上可迁**：依赖中没有 pandas/numpy/torch 这类不可替代的 Python 科学计算栈；最重的 LangGraph 只落在 `graph/loader.py` 一处，LiteLLM 收敛在 `llm/metering.py` 一个出口。
-- **建议目标栈**：Node 24 LTS + TypeScript strict + **Fastify + Zod** + `pg` + **Kysely**；数据库保持现有 PostgreSQL（pgvector）schema 与 SQL migration；测试用 Vitest + Fastify inject + 真 PG16 契约测试。
+- **建议目标栈**：Node 22 LTS + TypeScript strict + **Fastify + Zod** + `pg` + **Kysely**；数据库保持现有 PostgreSQL（pgvector）schema 与 SQL migration；测试用 Vitest + Fastify inject + 真 PG16 契约测试。Node 22 与 000mycodes 既有 TS 仓一致（zeus / model-hub `.nvmrc=22`、本仓与 loom 前端 Dockerfile `node:22-slim`、`@bayjf/model-kit` engines `>=22.0.0`）；如需统一升 Node 24 由 owner 另行决策。
 - **不建议同时重写 atlas 与 loom**：atlas 包含图执行运行时、中断恢复、录制回放、A2A/MCP，风险明显高于 loom。先由 loom 建立 TS 公共约定（校验、错误信封、迁移、测试、可观测），atlas 再复用。
-- **不要在第三部分 MVP 接入底座前启动全量迁移**；若 owner 要点工，先只做第 2 节的 S0 spike，不改生产路径。
+- **启动判据已被 owner 排序约束替代**：不再设「第三部分 MVP 验收通过后启动」这类触发点；按 `T0-PY` 口径 **Loom L0 → Atlas S0** 推进。Atlas 侧先做 §5 的 S0 spike（timebox，任务清单见 docs/146），不接流量、不改生产路径。
+- **禁止「半迁移」作为终点**：若 S0 图执行器可行性验证不通过，回到 owner 决策（重排 / 追加验证 / 另立方案），不接受「保留 Python 图引擎、TS 只迁其余」作为验收完成态；Python 图引擎在迁移期只能作为对照 oracle 与回滚路径存在。
 
 ## 2. 当前基线（2026-12-22 实测）
 
@@ -28,15 +30,33 @@
 | 前端 | React 19 + Vite + TypeScript，独立于后端，保持不动 |
 | 测试/交付 | pytest、ruff、mypy；单镜像 + Dockerfile + compose；当前本地自用口径（非生产多副本） |
 
+### 2.1 工作量粗估（立项参考，非承诺）
+
+按 §2 实测代码规模给出的立项级粗估，**区间 ±50%，不是排期承诺**；实际以 S0 / S1 完成后的复测为准。
+
+| 切片 | 内容 | 人周（粗估） |
+| --- | --- | --- |
+| S0 | spike（timebox，见 docs/146） | 0.5–1 |
+| S1 | 基础横切层：IAM / 存储 / 安全 / 审计 / 监控 / CI | 3–6 |
+| S2 | 编排资产与只读面 | 2–4 |
+| S3 | 连接、渠道与协作面（A2A / MCP） | 3–5 |
+| S4 | 审批、调度与运行生命周期 | 3–5 |
+| S5 | 图运行时（最高风险，取决于 S0 结论） | 4–10 |
+| S6 | 切流与退场 | 1–2 |
+| **合计** | | **约 17–33 人周** |
+
+- 图运行时（S5）约占总量的 30–40%；LangGraph JS 是否够用由 S0 初判，若需自研确定性执行器，上限按 10 人周计。
+- 估算依据：源码 56.6k 行 + 测试 68.2k 行、61 个 SQL migration、约 219 处路由装饰器；未计入 owner 等待、回滚演练与外部协议验证的真实时间。
+
 ## 3. 目标架构与选型
 
 | 当前 | 迁移后 | 说明 |
 | --- | --- | --- |
-| FastAPI + Pydantic | Fastify 5 + Zod + fastify-type-provider-zod | 与 zeus 对齐；用 Zod schema 生成 OpenAPI，保留现有 `/openapi.json` 契约快照作对照 |
+| FastAPI + Pydantic | Fastify 5 + Zod + fastify-type-provider-zod | 与 zeus 对齐；用 Zod schema 生成 OpenAPI，保留现有 `/openapi.json` 契约快照作对照（语义等价 + 归一化 diff，见 §6） |
 | SQLAlchemy + psycopg | `pg` + Kysely（复杂 SQL 直接 raw SQL） | 不引自动改 schema 的 ORM；显式事务与行锁；PG 为权威测试库 |
 | `apply_migrations.py` + `db/migrations/*.sql` | **原样保留 SQL 文件与编号**，用 TS 重写等幂运行器 | `schema_migrations` 表名/记录语义保持一致；与 Python 运行器交叉跑同一空库验证 |
-| Litellm | 单一 LLM 适配器：优先 `@bayjf/model-kit` + model-hub HTTP；直连时走 OpenAI-compatible HTTP | 保留原 metering 钩子（用量/成本/模型 ID/超时/重试），先做行为对齐测试 |
-| LangGraph Python | 优先评估 `@langchain/langgraph` JS；不满足则自研确定性图执行器 | 先做图语义矩阵与 golden trace 对照，禁止“重写一版再说” |
+| Litellm | 单一 LLM 适配器：优先 `@bayjf/model-kit` + model-hub HTTP；直连时走 OpenAI-compatible HTTP | 保留原 metering 钩子（用量/成本/模型 ID/超时/重试）；`@bayjf/model-kit` 能力对照在 S0 完成 |
+| LangGraph Python | 优先评估 `@langchain/langgraph` JS；不满足则自研确定性图执行器 | 图语义矩阵 + golden trace 对照提前到 S0；禁止“重写一版再说”；不接受保留 Python 图引擎作终点 |
 | Playwright Python | Playwright TypeScript SDK | 现有真浏览器验证脚本改为 TS e2e 复用 |
 | MCP Python SDK | 官方 TypeScript SDK | 工具清单/鉴权/错误码保持逐字兼容 |
 | `cryptography` AES-GCM | `node:crypto` AES-256-GCM | 必须实现同一 `enc$v1$...` 信封；做双向跨语言夹具测试 |
@@ -45,12 +65,14 @@
 
 **代码落位建议**：新建 `backend-ts/` 与 `src/` 并存；`frontend/` 不动。模块边界镜像现有 `src/atlas/` 包（`api`、`graph`、`storage`、`iam`、`security`、`llm`、`connections`、`channels`、`scheduling`、`recording`、`reflection`、`memory`、`a2a`、`mcp`、`monitoring` 等），避免迁移时顺手重构领域边界。
 
+**迁移顺序 = 依赖拓扑序**：storage / iam / security 等底层横切先迁（对应 S1），api / graph 等上层随后（S2–S5）；不允许上层先迁而底层未就位。
+
 **进程形态**：V1 保持与现状一致的单服务/单进程（含恢复扫描与调度循环），不借迁移拆分微服务。
 
 ## 4. 兼容性硬约束（先钉死，再写代码）
 
 1. **数据库不动**：不重命名表/列、不改迁移编号；新栈只读/写现有 schema。新迁移若确需，必须双栈可跑。
-2. **HTTP 契约不动**：路径、方法、状态码、错误信封、分页/筛选参数、SSE 事件名与顺序、CORS 保持一致；先录 Python 的 OpenAPI 与关键响应 fixture，TS 侧逐条比对。
+2. **HTTP 契约不动**：路径、方法、状态码、错误信封、分页/筛选参数、SSE 事件名与顺序、CORS 保持一致；先录 Python 的 OpenAPI 与关键响应 fixture，TS 侧逐条比对（语义等价 + 归一化 diff）。
 3. **加密/认证兼容**：
    - AES-GCM 信封格式逐字节兼容（Python 加密 → Node 解密；Node 加密 → Python 解密）。
    - scrypt 口令哈希参数兼容（已有 IAM 用户无需重置密码）；session token 表原样使用。
@@ -63,14 +85,12 @@
 
 > 每阶段都是独立可停工的分支交付；阶段未过退出标准不进入下游。所有阶段遵守“不夹带新功能”。
 
-### S0 — 技术验证 spike（1–2 天，先不接流量）
+### S0 — 技术验证 spike（**timebox：先打最硬的钉子**，不接流量）
 
-- 在 `backend-ts/` 起 Fastify + Zod + `pg`/Kysely 最小服务；接同一 PG16 与 SQLite 开发档（分别验证）。
-- 复刻 `/healthz`、`/metrics`、一个只读接口、一个写接口（含鉴权、错误信封、审计）。
-- 用同一口令哈希验真一个既有 IAM 用户；双向验证 `enc$v1$...` 信封。
-- 用 Python 运行器与 TS 运行器分别在一个空 PG16 库跑到迁移 061，比较 schema 与 `schema_migrations` 结果。
-- 产出：选型结论（Kysely vs raw、SQLite 是否保留）、性能与包体积读数、风险清单。
-- **退出标准**：上述兼容性夹具全绿；owner 确认继续 / 暂停。
+- 不承诺「1–2 天做完全部」：采用 timebox，优先做两项最高风险验证——**图执行器可行性（语义矩阵 + 最小样本 golden trace 对照）**与**跨语言加密夹具（scrypt 验真 / AES-GCM 双向信封）**；任一失败立即停工回报 owner。
+- 其余任务（最小服务脚手架、`/healthz` + 一读一写复刻、迁移运行器对照、`@bayjf/model-kit` 能力对照、选型与性能基线）排在其后，按 docs/146 的 task list 执行。
+- 产出：选型结论（Kysely vs raw、SQLite 是否保留）、性能与包体积读数、风险清单、图执行器 Go/No-Go 初判。
+- **退出标准**：兼容性夹具全绿 + 图执行器初判「可迁」+ owner 确认继续 / 暂停；初判不通过 → 回 owner 决策，不进入 S1，也不以缩小口径（半迁移）强行通过。
 
 ### S1 — 基础横切层
 
@@ -88,7 +108,7 @@
 - 只读面：运行历史、监控/告警只读、轨迹/Trace 查询、评估报告、release reports。
 - 录制用例 CRUD（不含回放执行）。
 - 前端零改动，通过同一域名/端口前缀做读接口双跑对比（TS 只读旁路，不改变主流量）。
-- **退出标准**：S2 路由在 OpenAPI 契约对比 0 diff；前端 e2e/typecheck 对 TS 旁路只读接口通过。
+- **退出标准**：S2 路由 OpenAPI 归一化对比 0 未解释 diff；前端 e2e/typecheck 对 TS 旁路只读接口通过。
 
 ### S3 — 连接、渠道与协作面
 
@@ -116,25 +136,28 @@
 
 ### S6 — 切流与退场
 
-- 本地切流：先按路径前缀/功能开关把流量切到 TS；观察错误率、延迟、审计与浏览器 e2e；保留 Python 回滚开关一个发布周期。
+- 本地切流：按冻结窗口流程（见 §7）把流量切到 TS；观察错误率、延迟、审计与浏览器 e2e；保留 Python 回滚开关一个发布周期。
 - 删除 Python 运行路径：Dockerfile、compose backend、Python CI、`pyproject.toml`/`uv.lock`、pytest 工程；保留停用说明。
 - 冻结并保留旧迁移文件与 `schema_migrations` 兼容；之后新迁移统一 SQL + TS 运行器。
 - **退出标准**：Python 不再出现在构建/运行/CI；回滚演练已验证；文档与 handoff 同步。
 
 ## 6. 验证与门禁
 
-1. **契约**：导入 Python `api_surface_snapshot`/`/openapi.json` 生成路径与 schema 清单，TS 每迁一条打勾一条；未迁路由数量作为进度指标（用工具生成，不手抄）。
-2. **数据**：所有集成测试跑真 PostgreSQL 16（pgvector）；SQLite 仅限约定用于本地开发的功能，不成为行为差异来源。
-3. **跨语言兼容夹具**：口令哈希、AES-GCM 信封、JWT/opaque token（无 JWT 则验 session）、SSE fixture、图运行 fixture、MCP/A2A fixture。
-4. **双跑对照**：同请求同数据副本发 Python/TS，比较状态码/响应体（忽略时间戳/随机 ID）/DB 副作用；写接口只允许一侧持写权，禁止双写。
-5. **前端与浏览器**：`frontend` build/typecheck + 现有浏览器 e2e（docs/135）；不改前端预期。
-6. **安全回归**：SSRF 负向、只读 SQL 拦截、越权/未登录/租户隔离、密钥脱敏、审计主体。
-7. **性能底线**：TS 首版不要求快于 Python，但 p95 不得明显退化（建议门槛：关键 API p95 ≤ Python 基线的 1.2 倍，S0 采样后定）。
+1. **契约**：导入 Python `api_surface_snapshot`/`/openapi.json` 生成路径与 schema 清单，TS 每迁一条打勾一条；未迁路由数量作为进度指标（用工具生成，不手抄）。对比口径为**语义等价 + 归一化 diff**：忽略字段顺序、示例值、格式注解等非语义差异；只要求路径/方法/状态码/字段名/必填性/类型/枚举/错误码等语义项 0 未解释 diff。
+2. **路由数量两套口径**：「操作数 = 路由装饰器数（约 219）」「path 数 = 去重路径数」分别标注，进度表以操作数为准。
+3. **数据**：所有集成测试跑真 PostgreSQL 16（pgvector）；SQLite 仅限约定用于本地开发的功能，不成为行为差异来源。
+4. **跨语言兼容夹具**：口令哈希、AES-GCM 信封、session token（无 JWT 则验 session）、SSE fixture、图运行 fixture、MCP/A2A fixture。
+5. **双跑对照**：同请求同数据副本发 Python/TS，比较状态码/响应体（忽略时间戳/随机 ID）/DB 副作用；写接口只允许一侧持写权，禁止双写。
+6. **前端与浏览器**：`frontend` build/typecheck + 现有浏览器 e2e（docs/135）；不改前端预期。
+7. **安全回归**：SSRF 负向、只读 SQL 拦截、越权/未登录/租户隔离、密钥脱敏、审计主体。
+8. **性能底线**：TS 首版不要求快于 Python，但 p95 不得明显退化（建议门槛：关键 API p95 ≤ Python 基线的 1.2 倍，S0 采样后定）。
 
 ## 7. 切流与回滚
 
 - **切流单位**：按切片/路由组切，不按单条 SQL 事务切；共享同库时同一时间只有一个服务负责某类写入与后台循环。
+- **切流方式（默认口径）**：单侧短停 + 冻结窗口；读面可先旁路对照（shadow read），不改变写路径。
 - **后台任务**：调度/恢复扫描仅一侧启用（环境变量/功能开关）；切换前先停旧侧循环并确认在跑 run 收敛。
+- **in-flight run 冻结策略**：切流前进入冻结窗口——停新建 run → 等待 in-flight run 收敛，或显式冻结归旧侧（记录归属）；冻结期内不允许跨侧接管未收敛 run；恢复扫描器只在持有侧启用。
 - **回滚**：切流开关拨回 Python 服务；数据库 schema 始终未变，无需反向迁移；TS 只做向后兼容写入。
 - **禁止项**：迁移期间不改表结构、不做双写、不切库、不把新功能混进迁移分支。
 
@@ -142,33 +165,55 @@
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| LangGraph 语义差异（检查点、暂停帧、子图、事件顺序） | 高：核心运行不稳定 | S5 前先做语义矩阵；以录制/回放 golden fixture 为准；保留 Python 运行时作回滚 |
+| LangGraph 语义差异（检查点、暂停帧、子图、事件顺序） | 高：核心运行不稳定 | 语义矩阵 + 最小样本验证提前到 S0；以录制/回放 golden fixture 为准；迁移期保留 Python 运行时仅作对照与回滚，不作终点 |
 | 图 DSL 4k+ 行加载器移植遗漏 | 高 | 静态校验/错误码/图归一化单测逐项移植；用现有 DSL 样本全量跑对照 |
 | AES-GCM / scrypt / session 兼容失败 | 高：用户登录或凭证失效 | 双向跨语言夹具先于业务开发；失败则该切片不切流量 |
-| LiteLLM 行为差异（模型路由、重试、成本字段） | 中 | 收敛为单适配器，按现有 metering 字段与错误码写合约测试 |
-| SQLite 与 PG 差异 | 中 | 集成测试以 PG 为准；SQLite 仅保留明确支持的功能 |
-| 图运行时以外 200+ 路由遗漏 | 中 | OpenAPI 自动生成清单，逐路由打勾；CI 检查未覆盖路由 |
+| LiteLLM 行为差异（模型路由、重试、成本字段） | 中 | 收敛为单适配器，按现有 metering 字段与错误码写合约测试；`@bayjf/model-kit` 能力对照在 S0 完成 |
+| SQLite 与 PG 差异 | 中 | 集成测试以 PG 为准；默认向 PG16 收敛，SQLite 仅过渡且明确「只支持无 pg 特性子集」 |
+| 约 219 处路由操作遗漏 | 中 | OpenAPI 自动生成清单，逐路由打勾；CI 检查未覆盖路由 |
 | 单服务本地自用形态被迁移复杂化 | 中 | 保持单进程；不借机拆微服务/换队列；不引入多副本设计 |
 | 迁移吞掉既有业务待办 | 中 | 明确非目标；新需求全部拒绝进迁移分支 |
 
-## 9. 待拍板事项
+## 9. 决策状态（收敛后）
 
-1. **时机**：是否同意排在 Tier 0 第三部分/第四部分之后，或只先做 S0？推荐：先做 S0 不接流量，全量迁移后置。
-2. **SQLite 开发档**：迁移期间保留 SQLite 本地档，还是统一到 PG16（compose/OrbStack）？推荐：S0 先保留，S2 后评估只留 PG。
-3. **图运行时实现**：优先 `@langchain/langgraph` JS，还是自研确定性执行器？推荐：先做小样本验证，LangGraph JS 能满足事件/暂停语义就不自研。
-4. **切流方式**：本地自用允许短暂停机单锥切换，还是坚持双跑灰度？推荐：优先双跑读面 + 写/运行时单侧短停切换，降低双写风险。
-5. **是否保留 `engine/loop.py`**：该旧 OODA 循环无生产引用，建议不迁移，文档标注归档；如测试依赖则只迁移被消费部分。
+### 9.1 已有默认口径、无需另行拍板（按默认走）
+
+| 事项 | 默认口径 |
+| --- | --- |
+| SQLite 开发档 | 默认向 PG16 收敛；SQLite 只做过渡，明确「只支持无 pg 特性子集」，集成测试以 PG 为准 |
+| 切流方式 | 单侧短停 + 冻结窗口；读面可先旁路对照，写路径不双跑 |
+| 图运行时实现 | 先做小样本验证（S0）；LangGraph JS 满足事件/暂停语义则不自研；不满足 → 自研评估，仍不满足 → 回 owner 决策 |
+| `engine/loop.py` | 先做一次实际引用审计（grep + 启动路径）确认零引用后归档，不迁移 |
+| 共享基座包 | 等 Loom L1 后再评估抽 `@bayjf/backend-kit`；现阶段不单独立项，不预抽包 |
+
+### 9.2 真正需要 owner 拍板的
+
+1. **是否接受 Loom 先行、Atlas 后迁**（当前 handoff 与两方案的默认建议均为此顺序）。
+2. **是否接受「Atlas 图执行器不允许半迁移作为终点」**（本方案建议的默认口径：图执行器验证不通过即停工回 owner，不接受保留 Python 图引擎的验收完成态）。
 
 ## 10. 验收定义（总）
 
 - [ ] `src/atlas` 相关能力在 TS 服务可完成全量 API 请求；生产运行/CI 不依赖 Python。
-- [ ] OpenAPI 路径清单 100% 覆盖；契约对比 0 diff（除明确版本说明外）。
+- [ ] OpenAPI 路径清单 100% 覆盖；契约对比 0 未解释 diff（按 §6 语义等价 + 归一化口径）。
 - [ ] 现有图样本 + 录制回放 + 审批/暂停恢复 + 真实浏览器 e2e 全绿。
 - [ ] 跨语言加密/鉴权夹具与真 PG16 迁移对照全绿。
 - [ ] 回滚演练完成，旧 Python 镜像/分支可一键恢复。
 - [ ] 文档、handoff、CI、Docker 镜像完成退场清理。
+- [ ] **无「半迁移」遗留**：不存在「Python 图引擎仍在运行链中」的收口状态。
 
-## 附：与 Tier 0 其他仓库的关系
+## 整体 Go/No-Go 门
 
-- 目标栈复用 `zeus`（Fastify + Zod）、`model-hub`（`@bayjf/model-kit`）、其余 TS 仓（Node 24/22、pg）的工程约定；不引入新语言。
-- 第三部分接入底座所需的 MCP/A2A/OpenAPI/OTel 契约仍按原计划推进，本迁移不是前置条件。
+- S0 图执行器可行性初判不通过 → **停工回报 owner**，不进入 S1；不以「只迁读面、图引擎保留 Python」等缩小口径强行通过。
+- S0 任一跨语言兼容夹具（scrypt / AES-GCM）红 → 停工定位差异，该切片不切流量。
+- S1–S4 任一阶段退出标准未达成 → 停在当前阶段，不进入下游。
+
+---
+
+## 附录：未采纳项与理由
+
+> 收敛说明：此前追加的「评审意见」「优化建议」中已采纳项均已并入对应章节（图执行器提前到 S0、`@bayjf/model-kit` 能力对照、OpenAPI 归一化语义对比、路由数量两套口径、in-flight 冻结窗口、依赖拓扑序、SQLite 收敛、性能门槛、决策矩阵化）。以下为**未采纳**项及理由，保留备查。
+
+1. **「半迁移（保留 Python 图引擎）作为合法终点」——未采纳。** 半迁移后 Atlas 仍有 Python 进程在运行链中，不满足「去 Python」的完成定义，也不满足 owner 2026-12-22 的前置门约束。Python 图引擎只作为迁移期对照 oracle 与回滚路径存在。
+2. **「启动判据：第三部分 MVP 验收通过」——已废弃。** 被 owner 2026-12-22 排序约束取代：atlas / loom 完成去 Python 前不得迭代其他任务；Loom L0 → Atlas S0 是下一项工作（见 `docs/tier0/handoff.md` 的 `T0-PY`）。
+3. **Node 24——未采纳，统一为 Node 22。** 与既有 TS 仓（zeus / model-hub `.nvmrc=22`、`node:22-slim` 镜像、`@bayjf/model-kit` engines `>=22.0.0`）保持一致；如需专门升级 Node 由 owner 另行立项。
+4. **`@bayjf/backend-kit` 预抽包——未采纳为当前动作。** 等 Loom L1 产出稳定后再评估是否值得抽包；避免迁移期背着一个未验证的共享包。

@@ -58,7 +58,8 @@ Atlas 是 AI 运营体（Agent）编排平台：以 **Harness（能力接入）/
 
 **文档地图（按场景怎么读 + 治理规则）**：[docs/00-文档索引与治理.md](docs/00-文档索引与治理.md) 是单一事实源与 AI 工作入口，本区只做直达索引：
 
-* [docs/145-Python后端迁移TypeScript方案-2026-12-22.md](docs/145-Python后端迁移TypeScript方案-2026-12-22.md) — **Python 后端迁移 TypeScript 方案（2026-12-22 讨论稿，未立项）**：目标 Node 24 + Fastify/Zod + pg/Kysely；保留 PG/SQLite、61 个 SQL migration、API/SSE、AES-GCM/scrypt、图运行兼容；S0–S6 切片与跨语言夹具/回滚口径；不阻塞第三部分 MVP，建议 loom 先行
+* [docs/145-Python后端迁移TypeScript方案-2026-12-22.md](docs/145-Python后端迁移TypeScript方案-2026-12-22.md) — **Python 后端迁移 TypeScript 方案（2026-12-22 讨论稿收敛版，未立项）**：目标 Node 22 + Fastify/Zod + pg/Kysely；保留 PG、61 个 SQL migration、API/SSE、AES-GCM/scrypt、图运行兼容；S0–S6 切片、跨语言夹具、OpenAPI 语义等价 + 归一化 diff、回滚与 in-flight 冻结窗口；含工作量粗估（±50%，约 17–33 人周）与整体 Go/No-Go 门。排序按 owner 2026-12-22 约束：atlas / loom 去 Python 前不得迭代其他任务，**Loom L0 → Atlas S0 是下一项工作**（`T0-PY`，见 bayjf 仓 `docs/tier0/handoff.md`）。**半迁移（保留 Python 图引擎）不作为合法终点**；此前追加的评审/优化建议已并入正文
+* [docs/146-S0技术验证spike实施方案-2026-12-22.md](docs/146-S0技术验证spike实施方案-2026-12-22.md) — **S0 spike 实施方案（2026-12-22，配套 145 §5 S0，讨论稿收敛版、未立项）**：T0–T6 task list 按 timebox 分层——优先级 1 为图执行器可行性（T4）与跨语言加密夹具（T2），任一失败立即停工回报 owner；其余排后；不设「降级为半迁移」出口；不接流量、不改生产路径
 
 * [docs/01-PRD-产品需求规格.md](docs/01-PRD-产品需求规格.md) — 产品概念（Harness/Graph/Loop 定义、全场景图谱、DIY 机制）+ 产品定义 + Demo 范围
 * [docs/02-技术架构设计.md](docs/02-技术架构设计.md) — 三位一体架构、系统分层、技术选型、组件全景
