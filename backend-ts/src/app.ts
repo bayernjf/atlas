@@ -1,0 +1,189 @@
+import { timingSafeEqual } from 'node:crypto';
+
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { Kysely, PostgresDialect, sql } from 'kysely';
+import { Pool } from 'pg';
+import { z } from 'zod';
+
+import { loadConfig, type AppConfig } from './config.js';
+
+interface GraphRow {
+  id: string;
+  tenant_id: string;
+  node_count: number;
+  updated_at: string;
+}
+
+interface Database {
+  graphs: GraphRow;
+}
+
+class ApiError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly detail: unknown,
+  ) {
+    super(typeof detail === 'string' ? detail : 'api error');
+    this.name = 'ApiError';
+  }
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function bearer(request: FastifyRequest): string | null {
+  const header = request.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  return header.slice(7);
+}
+
+function requireToken(request: FastifyRequest, configured: string): void {
+  const token = bearer(request);
+  if (!configured || !token || !constantTimeEquals(token, configured)) {
+    throw new ApiError(401, { code: 'AUTH_UNAUTHENTICATED', message: '缺少或无效的登录凭证' });
+  }
+}
+
+function pythonIsoNow(): string {
+  return new Date().toISOString().replace('Z', '000+00:00');
+}
+
+const CreateGraphBody = z.object({
+  version: z.literal(1).default(1),
+  nodes: z.array(z.record(z.string(), z.unknown())),
+  edges: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
+export interface AppOptions {
+  config?: AppConfig;
+  pool?: Pool;
+  logger?: boolean;
+}
+
+export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database> } {
+  const config = options.config ?? loadConfig();
+  const pool = options.pool ?? new Pool({ connectionString: config.databaseUrl });
+  const db = new Kysely<Database>({
+    dialect: new PostgresDialect({ pool }),
+  });
+  const app = Fastify({ logger: options.logger ?? false });
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ApiError) {
+      return reply.code(error.statusCode).send({ detail: error.detail });
+    }
+    const status = (error as { statusCode?: unknown }).statusCode;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      return reply.code(status).send({ detail: (error as Error).message });
+    }
+    console.error(`unhandled error on ${request.method} ${request.url}`, error);
+    return reply.code(500).send({
+      type: 'about:blank',
+      title: 'Internal Server Error',
+      status: 500,
+      detail: 'internal error',
+      instance: request.url,
+    });
+  });
+
+  app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
+
+  app.get('/api/ready', async (_request, reply) => {
+    try {
+      await sql`SELECT 1`.execute(db);
+      return reply.code(200).send({ status: 'ready', storage: 'pg', database: 'ok' });
+    } catch (error) {
+      return reply.code(503).send({
+        status: 'not_ready',
+        storage: 'pg',
+        database: 'unavailable',
+        error: (error as Error).name,
+      });
+    }
+  });
+
+  app.get('/metrics', async (request, reply) => {
+    if (config.metricsToken) {
+      const token = bearer(request);
+      if (!token || !constantTimeEquals(token, config.metricsToken)) {
+        return reply.code(401).send({ detail: 'unauthorized' });
+      }
+    }
+    const body = [
+      '# HELP atlas_up Atlas 进程存活标记（恒为 1）',
+      '# TYPE atlas_up gauge',
+      'atlas_up 1',
+      '# HELP atlas_storage_backend_info 存储后端信息（按 backend 标签取值恒为 1）',
+      '# TYPE atlas_storage_backend_info gauge',
+      'atlas_storage_backend_info{backend="pg"} 1',
+      '# HELP atlas_tenants_active 进程内已装配租户数',
+      '# TYPE atlas_tenants_active gauge',
+      'atlas_tenants_active 0',
+      '',
+    ].join('\n');
+    return reply.code(200).header('content-type', 'text/plain; version=0.0.4; charset=utf-8').send(body);
+  });
+
+  app.get('/api/graphs', async (request) => {
+    requireToken(request, config.apiToken);
+    const tenant = String(request.headers['x-atlas-tenant'] ?? 'demo');
+    const rows = await db
+      .selectFrom('graphs')
+      .select(['id', 'node_count', 'updated_at'])
+      .where('tenant_id', '=', tenant)
+      .orderBy('updated_at')
+      .execute();
+    return { items: rows };
+  });
+
+  app.post('/api/graphs', async (request) => {
+    requireToken(request, config.apiToken);
+    const role = String(request.headers['x-atlas-role'] ?? 'operate');
+    if (role !== 'operate' && role !== 'admin') {
+      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+    }
+    const parsed = CreateGraphBody.safeParse(request.body);
+    if (!parsed.success) {
+      throw new ApiError(422, { code: 'GRAPH_VALIDATION_ERROR', message: '图定义无效', issues: parsed.error.issues });
+    }
+    const tenant = String(request.headers['x-atlas-tenant'] ?? 'demo');
+    const actor = String(request.headers['x-atlas-actor'] ?? 'ts-spike');
+    const body = parsed.data;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const seqResult = await client.query<{ seq: string }>("SELECT nextval('storage_id_seq') AS seq");
+      const seq = Number(seqResult.rows[0]?.seq);
+      const graphId = `graph-${seq}`;
+      const now = pythonIsoNow();
+      await client.query(
+        `INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4, $5)`,
+        [graphId, tenant, JSON.stringify(body), body.nodes.length, now],
+      );
+      const auditSeqResult = await client.query<{ seq: string }>("SELECT nextval('storage_id_seq') AS seq");
+      const auditSeq = Number(auditSeqResult.rows[0]?.seq);
+      const ip = request.ip ?? '';
+      await client.query(
+        `INSERT INTO audit_events (tenant_id, id, seq, actor, action, status_code, path, ip, at)
+         VALUES ($1, $2, $3, $4, $5, 201, $6, $7, $8)`,
+        [tenant, `aud-${auditSeq}`, auditSeq, actor, 'POST /api/graphs', '/api/graphs', ip, now],
+      );
+      await client.query('COMMIT');
+      return { id: graphId, version: 1 };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  return { app, pool, db };
+}
