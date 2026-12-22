@@ -6,6 +6,7 @@ Node 22 + TypeScript strict workspace for the Atlas backend migration spike.
 npm ci
 npm run typecheck
 npm test
+npm start   # listens on PORT (default 8801)
 ```
 
 Covered in S0: scrypt + AES-GCM envelope parity, LangGraph JS conditional/loop/fan-out probe, Python-vs-TS migration runner 001→061 schema diff, minimal Fastify 5 + Zod + Kysely service (`/api/health`, `/api/ready`, `/metrics`, `GET/POST /api/graphs` with Bearer/role/tenant guard and audit metadata), SQLite `node:sqlite` connectivity probe.
