@@ -27,6 +27,9 @@ import { registerGraphRoutes } from './graph/routes.js';
 import { registerRolloutRoutes } from './routing/routes.js';
 import { registerTemplateRoutes } from './templates/routes.js';
 import { registerMonitoringRoutes } from './monitoring/routes.js';
+import { registerAgentRoutes } from './agents/routes.js';
+import { registerEmbedRoutes } from './embeds/routes.js';
+import { registerMemoryRoutes } from './memory/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -88,7 +91,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   const db = new Kysely<Database>({
     dialect: new PostgresDialect({ pool }),
   });
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: options.logger ?? false, routerOptions: { maxParamLength: 4096 } });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
@@ -244,6 +247,9 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   };
   registerTemplateRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerMonitoringRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerAgentRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerEmbedRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerMemoryRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {
