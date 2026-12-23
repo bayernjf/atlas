@@ -133,4 +133,19 @@ export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService, 
     );
     return projection(updated.rows[0] as Record<string, unknown>, new Date());
   });
+  app.post('/api/schedules/:graph_id/run-now', { schema: { operationId: 'schedule_run_now' } }, async (request) => {
+    if (!pool) throw new ApiError(500, 'database pool unavailable');
+    const principal = await requireRole(request, 'operate');
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body)) ? request.body as Record<string, unknown> : {};
+    const sid = typeof body.scheduleId === 'string' ? body.scheduleId : null;
+    const record = sid !== null
+      ? await pool.query('SELECT 1 FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND schedule_id=$3', [principal.tenantId, graphId, sid])
+      : await pool.query("SELECT 1 FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND action='run' ORDER BY schedule_id LIMIT 1", [principal.tenantId, graphId]);
+    if (record.rowCount === 0) {
+      throw new ApiError(404, sid !== null ? `调度不存在：graph=${graphId} schedule=${sid}` : `该图没有可立即运行的调度：${graphId}`);
+    }
+    throw new ApiError(501, '调度立即执行依赖图运行时 run_graph，尚未迁移');
+  });
+
 }

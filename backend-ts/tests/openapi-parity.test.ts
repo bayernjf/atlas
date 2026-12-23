@@ -31,7 +31,7 @@ describe('OpenAPI generation and Python snapshot parity', () => {
       expect(response.headers['content-type']).toContain('application/json');
       const doc = response.json() as { openapi: string; paths: Record<string, Record<string, unknown>> };
       expect(doc.openapi).toBe('3.1.0');
-      expect(Object.keys(doc.paths)).toHaveLength(163);
+      expect(Object.keys(doc.paths)).toHaveLength(176);
       expect(doc.paths['/api/users/{username}']?.patch).toMatchObject({
         operationId: 'patch_api_users_username',
       });
@@ -55,10 +55,10 @@ describe('OpenAPI generation and Python snapshot parity', () => {
     try {
       const parity = compareRouteParity(built.openapi.routes, snapshot);
       expect(parity.pythonTotal).toBe(219);
-      expect(parity.tsTotal).toBe(204);
-      expect(parity.implemented).toBe(204);
+      expect(parity.tsTotal).toBe(219);
+      expect(parity.implemented).toBe(219);
       expect(parity.unknown).toEqual([]);
-      expect(parity.missing).toHaveLength(15);
+      expect(parity.missing).toHaveLength(0);
       expect(parity.tsRoutes).toContain('PATCH /api/users/{username}');
       expect(parity.tsRoutes).toContain('GET /api/audit/events');
       expect(parity.tsRoutes).toContain('GET /api/audit/export');
@@ -66,7 +66,7 @@ describe('OpenAPI generation and Python snapshot parity', () => {
       expect(parity.tsRoutes).toContain('GET /api/feedback');
       expect(parity.tsRoutes).toContain('POST /api/channels');
       expect(parity.tsRoutes).toContain('DELETE /api/channels/{binding_id}/remote-webhooks/{topic:path}');
-      expect(parity.missing).toContain('POST /api/a2a/tasks');
+      expect(parity.unknown).toHaveLength(0);
     } finally {
       built.app.close();
       built.db.destroy();

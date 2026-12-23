@@ -251,6 +251,15 @@ export function registerDemoRoutes(app: FastifyInstance, pool: Pool, deps: Actor
     return { reset: true };
   });
 
+  app.post('/api/nl/generate', { schema: { operationId: 'nl_generate' } }, async (request) => {
+    await deps.resolveActor(request, 'operate');
+    const body = request.body;
+    if (!isRecord(body) || typeof body.prompt !== 'string') {
+      throw new ApiError(422, [{ loc: ['body', 'prompt'], msg: 'Field required' }]);
+    }
+    throw new ApiError(422, '自然语言生成图失败：模型网关尚未迁移');
+  });
+
   app.post('/api/evaluations', { schema: { operationId: 'run_evaluation' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, 'administer');
     const body = request.body;

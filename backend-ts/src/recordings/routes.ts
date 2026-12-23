@@ -146,6 +146,29 @@ export function registerRecordingRoutes(app: FastifyInstance, pool: Pool, deps: 
     };
   });
 
+  const findCaseRow = async (tenant: string, caseId: string): Promise<RecordingRow | null> => {
+    const result = await pool.query<RecordingRow>(`SELECT ${SELECT_COLS} FROM recordings WHERE tenant_id=$1 AND id=$2`, [tenant, caseId]);
+    return result.rows[0] ?? null;
+  };
+  app.post('/api/recordings/:case_id/promote/plan', { schema: { operationId: 'recording_promote_plan' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'operate');
+    const { case_id: caseId } = request.params as { case_id: string };
+    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    throw new ApiError(501, '试教成图的图编译校验尚未迁移（依赖图编译器 compile_graph）');
+  });
+  app.post('/api/recordings/:case_id/promote', { schema: { operationId: 'recording_promote' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'operate');
+    const { case_id: caseId } = request.params as { case_id: string };
+    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    throw new ApiError(501, '试教成图的图编译校验尚未迁移（依赖图编译器 compile_graph）');
+  });
+  app.post('/api/recordings/:case_id/replay', { schema: { operationId: 'recording_replay' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'operate');
+    const { case_id: caseId } = request.params as { case_id: string };
+    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    throw new ApiError(501, '录制回放执行器尚未迁移（依赖图运行时 run_graph 与工具桩）');
+  });
+
   app.get('/api/recordings/:case_id/guide', { schema: { operationId: 'recording_guide' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, 'read');
     const { case_id: caseId } = request.params as { case_id: string };
