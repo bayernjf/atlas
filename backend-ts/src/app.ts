@@ -10,7 +10,9 @@ import { loadConfig, type AppConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './iam/routes.js';
 import type { AuthUserStore } from './iam/accounts.js';
+import type { AuthSessionStore } from './iam/sessions.js';
 import { PgUserStore } from './iam/pg_accounts.js';
+import { PgSessionStore } from './iam/pg_sessions.js';
 import { can } from './iam/principals.js';
 import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE } from './iam/accounts.js';
 
@@ -61,6 +63,7 @@ export interface AppOptions {
   auditAuth?: boolean;
   iamStorage?: 'memory' | 'pg';
   iamUsers?: AuthUserStore;
+  iamSessions?: AuthSessionStore;
 }
 
 export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database>; auth: ReturnType<typeof registerAuthRoutes> } {
@@ -104,9 +107,11 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     : undefined;
   const iamStorage = options.iamStorage ?? (process.env.ATLAS_STORAGE_BACKEND === 'pg' ? 'pg' : 'memory');
   const iamUsers = options.iamUsers ?? (iamStorage === 'pg' ? new PgUserStore(pool) : undefined);
+  const iamSessions = options.iamSessions ?? (iamStorage === 'pg' ? new PgSessionStore(pool) : undefined);
   const auth = registerAuthRoutes(app, {
     ...(auditLogin ? { auditLogin } : {}),
     ...(iamUsers ? { users: iamUsers } : {}),
+    ...(iamSessions ? { sessions: iamSessions } : {}),
   });
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
@@ -148,7 +153,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   });
 
   const resolveGraphActor = async (request: FastifyRequest, needOperate: boolean) => {
-    const principal = auth.principalForRequest(request);
+    const principal = await auth.principalForRequest(request);
     if (principal) {
       if (await auth.users.mustChangePassword(principal.tenantId, principal.username)) {
         throw new ApiError(403, { code: CODE_PASSWORD_CHANGE_REQUIRED, message: PASSWORD_CHANGE_REQUIRED_MESSAGE });

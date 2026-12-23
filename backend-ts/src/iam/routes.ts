@@ -8,7 +8,7 @@ import {
 } from './accounts.js';
 import { can, type Principal, type Role } from './principals.js';
 import { validatePassword } from '../security/password_policy.js';
-import { SESSION_COOKIE, SessionStore, sessionTtlSeconds } from './sessions.js';
+import { SESSION_COOKIE, SessionStore, sessionTtlSeconds, type AuthSessionStore } from './sessions.js';
 import { LoginThrottle } from './throttle.js';
 
 const LoginBody = z.object({ username: z.string(), password: z.string() });
@@ -67,30 +67,30 @@ function authError(statusCode: number, code: string, message: string): ApiError 
 export interface AuthRouteDeps {
   auditLogin?: (entry: { tenantId: string; actor: string; ip: string }) => Promise<void>;
   users?: AuthUserStore;
-  sessions?: SessionStore;
+  sessions?: AuthSessionStore;
   throttle?: LoginThrottle;
   now?: () => number;
 }
 
 export interface AuthService {
   users: AuthUserStore;
-  sessions: SessionStore;
+  sessions: AuthSessionStore;
   throttle: LoginThrottle;
-  principalForRequest(request: FastifyRequest): ReturnType<SessionStore['principalForToken']>;
+  principalForRequest(request: FastifyRequest): Promise<Principal | null>;
   requireBusinessPrincipal(request: FastifyRequest): Promise<{ principal: Principal; token: string }>;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): AuthService {
   const users: AuthUserStore = deps.users ?? new UserStore();
-  const sessions = deps.sessions ?? new SessionStore();
+  const sessions: AuthSessionStore = deps.sessions ?? new SessionStore();
   const throttle = deps.throttle ?? new LoginThrottle();
   const now = deps.now ?? (() => Date.now() / 1000);
   const env = process.env;
-  const principalForRequest = (request: FastifyRequest) => sessions.principalForToken(presentedToken(request), now());
+  const principalForRequest = async (request: FastifyRequest) => await sessions.principalForToken(presentedToken(request), now());
 
-  const requirePrincipal = (request: FastifyRequest) => {
+  const requirePrincipal = async (request: FastifyRequest) => {
     const token = presentedToken(request);
-    const principal = sessions.principalForToken(token, now());
+    const principal = await sessions.principalForToken(token, now());
     if (!principal) {
       throw authError(401, 'AUTH_UNAUTHENTICATED', '缺少或无效的登录凭证');
     }
@@ -98,7 +98,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
   };
 
   const requireBusinessPrincipal = async (request: FastifyRequest) => {
-    const auth = requirePrincipal(request);
+    const auth = await requirePrincipal(request);
     if (auth.principal && await users.mustChangePassword(auth.principal.tenantId, auth.principal.username, env)) {
       throw authError(403, CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE);
     }
@@ -127,7 +127,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     }
     const principal = authResult.principal;
     throttle.reset(throttleKey);
-    const token = sessions.issue(principal, { now: current, ttlSeconds: sessionTtlSeconds(env) });
+    const token = await sessions.issue(principal, { now: current, ttlSeconds: sessionTtlSeconds(env) });
     if (deps.auditLogin) {
       await deps.auditLogin({ tenantId: principal.tenantId, actor: principal.username, ip }).catch(() => undefined);
     }
@@ -136,13 +136,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
   });
 
   app.get('/api/auth/me', async (request, reply) => {
-    const { principal, token } = requirePrincipal(request);
+    const { principal, token } = await requirePrincipal(request);
     return { token, principal, mustChangePassword: await users.mustChangePassword(principal.tenantId, principal.username, env) };
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
-    const { token } = requirePrincipal(request);
-    sessions.revoke(token);
+    const { token } = await requirePrincipal(request);
+    await sessions.revoke(token);
     reply.header('set-cookie', clearedCookie());
     return { logged_out: true };
   });
@@ -152,7 +152,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (!parsed.success) {
       throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
     }
-    const { principal, token } = requirePrincipal(request);
+    const { principal, token } = await requirePrincipal(request);
     const { oldPassword, newPassword } = parsed.data;
     if (!await users.verifyCurrentPassword(principal.tenantId, principal.username, oldPassword)) {
       throw new ApiError(400, { code: 'AUTH_OLD_PASSWORD_INVALID', message: '原密码错误' });
@@ -166,7 +166,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
       throw new ApiError(422, '新密码不能与原密码相同');
     }
     await users.setPassword(principal.tenantId, principal.username, newPassword, true);
-    sessions.revokeForUser(principal.tenantId, principal.username, token);
+    await sessions.revokeForUser(principal.tenantId, principal.username, token);
     return { changed: true };
   });
 
@@ -212,7 +212,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     const parsed = UpdateUserBody.safeParse(request.body);
     if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
     const updated = await users.update(principal.tenantId, username, parsed.data);
-    if (updated?.status === 'disabled') sessions.revokeForUser(principal.tenantId, username);
+    if (updated?.status === 'disabled') await sessions.revokeForUser(principal.tenantId, username);
     return updated!;
   });
 
@@ -228,7 +228,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
       throw new ApiError(422, (error as Error).message);
     }
     await users.setPassword(principal.tenantId, username, parsed.data.newPassword, false);
-    sessions.revokeForUser(principal.tenantId, username);
+    await sessions.revokeForUser(principal.tenantId, username);
     return { reset: true };
   });
 

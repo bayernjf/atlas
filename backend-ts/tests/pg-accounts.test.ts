@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../src/app.js';
 import { PgUserStore } from '../src/iam/pg_accounts.js';
+import { PgSessionStore } from '../src/iam/pg_sessions.js';
 import { applyPending } from '../src/storage/migrations.js';
+import type { Principal } from '../src/iam/principals.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const migrationsDir = resolve(here, '../../db/migrations');
@@ -83,12 +85,19 @@ describe('PG-backed IAM user store (real PG16)', () => {
     const userLogin = await login('pg-user', 'StrongPass!2026');
     expect(userLogin.statusCode).toBe(200);
     const userToken = userLogin.json().token as string;
+    const sessionStore = new PgSessionStore(pool);
+    expect((await sessionStore.principalForToken(userToken))?.username).toBe('pg-user');
+    const issued = (await sessionStore.principalForToken(userToken))!;
+    const expired = await sessionStore.issue(issued as Principal, { now: Date.now() / 1000 - 20, ttlSeconds: 10 });
+    expect(await sessionStore.principalForToken(expired)).toBeNull();
+    expect((await pool.query('SELECT 1 FROM iam_sessions WHERE token = $1', [expired])).rowCount).toBe(0);
     const changed = await app.inject({
       method: 'POST', url: '/api/auth/change-password',
       headers: { authorization: `Bearer ${userToken}` },
       payload: { oldPassword: 'StrongPass!2026', newPassword: 'Changedpass-3' },
     });
     expect(changed.statusCode).toBe(200);
+    expect(await sessionStore.principalForToken(userToken)).not.toBeNull();
     expect((await login('pg-user', 'StrongPass!2026')).statusCode).toBe(401);
     expect((await login('pg-user', 'Changedpass-3')).statusCode).toBe(200);
 
@@ -112,5 +121,6 @@ describe('PG-backed IAM user store (real PG16)', () => {
     const disabledLogin = await login('pg-user', 'Changedpass-3');
     expect(disabledLogin.statusCode).toBe(403);
     expect(disabledLogin.json().detail.code).toBe('AUTH_ACCOUNT_DISABLED');
+    expect(await sessionStore.principalForToken(prodLogin.json().token as string)).toBeNull();
   });
 });

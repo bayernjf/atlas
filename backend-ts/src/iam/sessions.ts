@@ -22,7 +22,15 @@ export function sessionTtlSeconds(env: NodeJS.ProcessEnv = process.env): number 
   return hours * 3600;
 }
 
-export class SessionStore {
+export interface AuthSessionStore {
+  issue(principal: Principal, options?: { now?: number; ttlSeconds?: number }): string | Promise<string>;
+  principalForToken(token: string | null | undefined, now?: number): Principal | null | Promise<Principal | null>;
+  revoke(token: string): void | Promise<void>;
+  revokeForUser(tenantId: string, username: string, keepToken?: string | null): void | Promise<void>;
+  reset(): void | Promise<void>;
+}
+
+export class SessionStore implements AuthSessionStore {
   private readonly tokens = new Map<string, SessionEntry>();
 
   issue(
