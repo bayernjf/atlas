@@ -25,6 +25,7 @@ import { registerScheduleRoutes } from './schedules/routes.js';
 import { registerModelRoutes } from './models/routes.js';
 import { registerGraphRoutes } from './graph/routes.js';
 import { registerRolloutRoutes } from './routing/routes.js';
+import { registerTemplateRoutes } from './templates/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -218,6 +219,30 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
 
   registerGraphRoutes(app, pool, { resolveActor: resolveGraphActor });
   registerRolloutRoutes(app, pool, { resolveActor: resolveGraphActor });
+  const resolveCapabilityActor = async (request: FastifyRequest, capability: 'read' | 'operate' | 'administer') => {
+    const principal = await auth.principalForRequest(request);
+    if (principal) {
+      if (await auth.users.mustChangePassword(principal.tenantId, principal.username)) {
+        throw new ApiError(403, { code: CODE_PASSWORD_CHANGE_REQUIRED, message: PASSWORD_CHANGE_REQUIRED_MESSAGE });
+      }
+      if (!can(principal.role, capability)) {
+        throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+      }
+      return { tenant: principal.tenantId, actor: principal.username };
+    }
+    requireToken(request, config.apiToken);
+    const role = String(request.headers['x-atlas-role'] ?? 'operate');
+    const allowed = capability === 'administer' ? role === 'admin' : capability === 'operate' ? (role === 'operate' || role === 'admin') : true;
+    if (!allowed) {
+      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+    }
+    return {
+      tenant: String(request.headers['x-atlas-tenant'] ?? 'demo'),
+      actor: String(request.headers['x-atlas-actor'] ?? 'ts-spike'),
+    };
+  };
+  registerTemplateRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
