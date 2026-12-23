@@ -9,6 +9,8 @@ import { z } from 'zod';
 import { loadConfig, type AppConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './iam/routes.js';
+import type { AuthUserStore } from './iam/accounts.js';
+import { PgUserStore } from './iam/pg_accounts.js';
 import { can } from './iam/principals.js';
 import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE } from './iam/accounts.js';
 
@@ -57,9 +59,11 @@ export interface AppOptions {
   pool?: Pool;
   logger?: boolean;
   auditAuth?: boolean;
+  iamStorage?: 'memory' | 'pg';
+  iamUsers?: AuthUserStore;
 }
 
-export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database> } {
+export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database>; auth: ReturnType<typeof registerAuthRoutes> } {
   const config = options.config ?? loadConfig();
   const pool = options.pool ?? new Pool({ connectionString: config.databaseUrl });
   const db = new Kysely<Database>({
@@ -98,7 +102,12 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
         );
       }
     : undefined;
-  const auth = registerAuthRoutes(app, auditLogin ? { auditLogin } : {});
+  const iamStorage = options.iamStorage ?? (process.env.ATLAS_STORAGE_BACKEND === 'pg' ? 'pg' : 'memory');
+  const iamUsers = options.iamUsers ?? (iamStorage === 'pg' ? new PgUserStore(pool) : undefined);
+  const auth = registerAuthRoutes(app, {
+    ...(auditLogin ? { auditLogin } : {}),
+    ...(iamUsers ? { users: iamUsers } : {}),
+  });
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
 
@@ -138,10 +147,10 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     return reply.code(200).header('content-type', 'text/plain; version=0.0.4; charset=utf-8').send(body);
   });
 
-  const resolveGraphActor = (request: FastifyRequest, needOperate: boolean) => {
+  const resolveGraphActor = async (request: FastifyRequest, needOperate: boolean) => {
     const principal = auth.principalForRequest(request);
     if (principal) {
-      if (auth.users.mustChangePassword(principal.tenantId, principal.username)) {
+      if (await auth.users.mustChangePassword(principal.tenantId, principal.username)) {
         throw new ApiError(403, { code: CODE_PASSWORD_CHANGE_REQUIRED, message: PASSWORD_CHANGE_REQUIRED_MESSAGE });
       }
       if (needOperate && !can(principal.role, 'operate')) {
@@ -161,7 +170,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   };
 
   app.get('/api/graphs', async (request) => {
-    const { tenant } = resolveGraphActor(request, false);
+    const { tenant } = await resolveGraphActor(request, false);
     const rows = await db
       .selectFrom('graphs')
       .select(['id', 'node_count', 'updated_at'])
@@ -172,7 +181,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   });
 
   app.post('/api/graphs', async (request) => {
-    const { tenant, actor } = resolveGraphActor(request, true);
+    const { tenant, actor } = await resolveGraphActor(request, true);
     const parsed = CreateGraphBody.safeParse(request.body);
     if (!parsed.success) {
       throw new ApiError(422, { code: 'GRAPH_VALIDATION_ERROR', message: '图定义无效', issues: parsed.error.issues });
@@ -208,5 +217,5 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     }
   });
 
-  return { app, pool, db };
+  return { app, pool, db, auth };
 }

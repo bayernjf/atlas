@@ -26,6 +26,23 @@ export interface AccountRecord {
   principal(): Principal;
 }
 
+export type AuthLoginResult = { principal: Principal | null; disabled: boolean };
+
+export interface AuthUserStore {
+  get(tenantId: string, username: string): AccountRecord | null | Promise<AccountRecord | null>;
+  list(tenantId: string): UserResponse[] | Promise<UserResponse[]>;
+  authenticateLogin(username: string, password: string): AuthLoginResult | Promise<AuthLoginResult>;
+  create(tenantId: string, username: string, password: string, displayName: string, role: Role): UserResponse | Promise<UserResponse>;
+  update(
+    tenantId: string,
+    username: string,
+    patch: { displayName?: string | null | undefined; role?: Role | null | undefined; status?: 'active' | 'disabled' | null | undefined },
+  ): UserResponse | null | Promise<UserResponse | null>;
+  setPassword(tenantId: string, username: string, newPassword: string, byOwner?: boolean): boolean | Promise<boolean>;
+  verifyCurrentPassword(tenantId: string, username: string, password: string): boolean | Promise<boolean>;
+  mustChangePassword(tenantId: string, username: string, env?: NodeJS.ProcessEnv): boolean | Promise<boolean>;
+}
+
 export interface UserResponse {
   username: string;
   displayName: string;
@@ -58,7 +75,7 @@ export class DuplicateUserError extends Error {
   }
 }
 
-export class UserStore {
+export class UserStore implements AuthUserStore {
   private readonly accounts = new Map<string, Account>();
 
   constructor(users: TenantUser[] = SEED_USERS) {
@@ -108,7 +125,7 @@ export class UserStore {
       .map((account) => this.response(account));
   }
 
-  authenticateLogin(username: string, password: string): { principal: Principal | null; disabled: boolean } {
+  authenticateLogin(username: string, password: string): AuthLoginResult {
     const account = this.accounts.get(username);
     if (!account || !verifyPassword(password, this.hash(account))) {
       return { principal: null, disabled: false };

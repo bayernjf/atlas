@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import {
   CODE_PASSWORD_CHANGE_REQUIRED, DuplicateUserError, PASSWORD_CHANGE_REQUIRED_MESSAGE,
-  UserStore, validateUsername,
+  UserStore, validateUsername, type AuthUserStore,
 } from './accounts.js';
 import { can, type Principal, type Role } from './principals.js';
 import { validatePassword } from '../security/password_policy.js';
@@ -66,22 +66,22 @@ function authError(statusCode: number, code: string, message: string): ApiError 
 
 export interface AuthRouteDeps {
   auditLogin?: (entry: { tenantId: string; actor: string; ip: string }) => Promise<void>;
-  users?: UserStore;
+  users?: AuthUserStore;
   sessions?: SessionStore;
   throttle?: LoginThrottle;
   now?: () => number;
 }
 
 export interface AuthService {
-  users: UserStore;
+  users: AuthUserStore;
   sessions: SessionStore;
   throttle: LoginThrottle;
   principalForRequest(request: FastifyRequest): ReturnType<SessionStore['principalForToken']>;
-  requireBusinessPrincipal(request: FastifyRequest): { principal: Principal; token: string };
+  requireBusinessPrincipal(request: FastifyRequest): Promise<{ principal: Principal; token: string }>;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): AuthService {
-  const users = deps.users ?? new UserStore();
+  const users: AuthUserStore = deps.users ?? new UserStore();
   const sessions = deps.sessions ?? new SessionStore();
   const throttle = deps.throttle ?? new LoginThrottle();
   const now = deps.now ?? (() => Date.now() / 1000);
@@ -97,9 +97,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     return { principal, token: token! };
   };
 
-  const requireBusinessPrincipal = (request: FastifyRequest) => {
+  const requireBusinessPrincipal = async (request: FastifyRequest) => {
     const auth = requirePrincipal(request);
-    if (auth.principal && users.mustChangePassword(auth.principal.tenantId, auth.principal.username, env)) {
+    if (auth.principal && await users.mustChangePassword(auth.principal.tenantId, auth.principal.username, env)) {
       throw authError(403, CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE);
     }
     return auth;
@@ -117,7 +117,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (throttle.isLocked(throttleKey, current)) {
       throw new ApiError(429, '登录尝试过于频繁，请稍后再试');
     }
-    const authResult = users.authenticateLogin(username, password);
+    const authResult = await users.authenticateLogin(username, password);
     if (!authResult.principal) {
       if (authResult.disabled) {
         throw authError(403, 'AUTH_ACCOUNT_DISABLED', '账号已停用，请联系管理员');
@@ -132,12 +132,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
       await deps.auditLogin({ tenantId: principal.tenantId, actor: principal.username, ip }).catch(() => undefined);
     }
     reply.header('set-cookie', sessionCookie(token, env));
-    return { token, principal, mustChangePassword: users.mustChangePassword(principal.tenantId, principal.username, env) };
+    return { token, principal, mustChangePassword: await users.mustChangePassword(principal.tenantId, principal.username, env) };
   });
 
   app.get('/api/auth/me', async (request, reply) => {
     const { principal, token } = requirePrincipal(request);
-    return { token, principal, mustChangePassword: users.mustChangePassword(principal.tenantId, principal.username, env) };
+    return { token, principal, mustChangePassword: await users.mustChangePassword(principal.tenantId, principal.username, env) };
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
@@ -154,7 +154,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     }
     const { principal, token } = requirePrincipal(request);
     const { oldPassword, newPassword } = parsed.data;
-    if (!users.verifyCurrentPassword(principal.tenantId, principal.username, oldPassword)) {
+    if (!await users.verifyCurrentPassword(principal.tenantId, principal.username, oldPassword)) {
       throw new ApiError(400, { code: 'AUTH_OLD_PASSWORD_INVALID', message: '原密码错误' });
     }
     try {
@@ -165,13 +165,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (newPassword === oldPassword) {
       throw new ApiError(422, '新密码不能与原密码相同');
     }
-    users.setPassword(principal.tenantId, principal.username, newPassword, true);
+    await users.setPassword(principal.tenantId, principal.username, newPassword, true);
     sessions.revokeForUser(principal.tenantId, principal.username, token);
     return { changed: true };
   });
 
-  const requireAdmin = (request: FastifyRequest) => {
-    const auth = requireBusinessPrincipal(request);
+  const requireAdmin = async (request: FastifyRequest) => {
+    const auth = await requireBusinessPrincipal(request);
     if (auth.principal && !can(auth.principal.role, 'administer')) {
       throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
     }
@@ -179,12 +179,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
   };
 
   app.get('/api/users', async (request) => {
-    const { principal } = requireAdmin(request);
-    return users.list(principal.tenantId);
+    const { principal } = await requireAdmin(request);
+    return await users.list(principal.tenantId);
   });
 
   app.post('/api/users', async (request, reply) => {
-    const { principal } = requireAdmin(request);
+    const { principal } = await requireAdmin(request);
     const parsed = CreateUserBody.safeParse(request.body);
     if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
     const { username, password, displayName, role } = parsed.data;
@@ -196,7 +196,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     }
     if (!displayName.trim()) throw new ApiError(422, '显示名不能为空');
     try {
-      const created = users.create(principal.tenantId, username, password, displayName.trim(), role);
+      const created = await users.create(principal.tenantId, username, password, displayName.trim(), role);
       reply.code(201);
       return created;
     } catch (error) {
@@ -206,19 +206,20 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
   });
 
   app.patch('/api/users/:username', async (request) => {
-    const { principal } = requireAdmin(request);
+    const { principal } = await requireAdmin(request);
     const { username } = request.params as { username: string };
-    if (!users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
+    if (!await users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
     const parsed = UpdateUserBody.safeParse(request.body);
     if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
-    const updated = users.update(principal.tenantId, username, parsed.data);
+    const updated = await users.update(principal.tenantId, username, parsed.data);
+    if (updated?.status === 'disabled') sessions.revokeForUser(principal.tenantId, username);
     return updated!;
   });
 
   app.post('/api/users/:username/reset-password', async (request) => {
-    const { principal } = requireAdmin(request);
+    const { principal } = await requireAdmin(request);
     const { username } = request.params as { username: string };
-    if (!users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
+    if (!await users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
     const parsed = ResetPasswordBody.safeParse(request.body);
     if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
     try {
@@ -226,7 +227,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     } catch (error) {
       throw new ApiError(422, (error as Error).message);
     }
-    users.setPassword(principal.tenantId, username, parsed.data.newPassword, false);
+    await users.setPassword(principal.tenantId, username, parsed.data.newPassword, false);
     sessions.revokeForUser(principal.tenantId, username);
     return { reset: true };
   });
