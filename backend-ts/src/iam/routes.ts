@@ -2,8 +2,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import { ApiError } from '../errors.js';
-import { DuplicateUserError, UserStore, validateUsername } from './accounts.js';
-import { can, type Role } from './principals.js';
+import {
+  CODE_PASSWORD_CHANGE_REQUIRED, DuplicateUserError, PASSWORD_CHANGE_REQUIRED_MESSAGE,
+  UserStore, validateUsername,
+} from './accounts.js';
+import { can, type Principal, type Role } from './principals.js';
 import { validatePassword } from '../security/password_policy.js';
 import { SESSION_COOKIE, SessionStore, sessionTtlSeconds } from './sessions.js';
 import { LoginThrottle } from './throttle.js';
@@ -74,6 +77,7 @@ export interface AuthService {
   sessions: SessionStore;
   throttle: LoginThrottle;
   principalForRequest(request: FastifyRequest): ReturnType<SessionStore['principalForToken']>;
+  requireBusinessPrincipal(request: FastifyRequest): { principal: Principal; token: string };
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): AuthService {
@@ -91,6 +95,14 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
       throw authError(401, 'AUTH_UNAUTHENTICATED', '缺少或无效的登录凭证');
     }
     return { principal, token: token! };
+  };
+
+  const requireBusinessPrincipal = (request: FastifyRequest) => {
+    const auth = requirePrincipal(request);
+    if (auth.principal && users.mustChangePassword(auth.principal.tenantId, auth.principal.username, env)) {
+      throw authError(403, CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE);
+    }
+    return auth;
   };
 
   app.post('/api/auth/login', async (request, reply) => {
@@ -120,12 +132,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
       await deps.auditLogin({ tenantId: principal.tenantId, actor: principal.username, ip }).catch(() => undefined);
     }
     reply.header('set-cookie', sessionCookie(token, env));
-    return { token, principal, mustChangePassword: false };
+    return { token, principal, mustChangePassword: users.mustChangePassword(principal.tenantId, principal.username, env) };
   });
 
   app.get('/api/auth/me', async (request, reply) => {
     const { principal, token } = requirePrincipal(request);
-    return { token, principal, mustChangePassword: false };
+    return { token, principal, mustChangePassword: users.mustChangePassword(principal.tenantId, principal.username, env) };
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
@@ -159,8 +171,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
   });
 
   const requireAdmin = (request: FastifyRequest) => {
-    const auth = requirePrincipal(request);
-    if (!can(auth.principal.role, 'administer')) {
+    const auth = requireBusinessPrincipal(request);
+    if (auth.principal && !can(auth.principal.role, 'administer')) {
       throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
     }
     return auth;
@@ -219,5 +231,5 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     return { reset: true };
   });
 
-  return { users, sessions, throttle, principalForRequest };
+  return { users, sessions, throttle, principalForRequest, requireBusinessPrincipal };
 }

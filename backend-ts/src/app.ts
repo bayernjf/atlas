@@ -10,6 +10,7 @@ import { loadConfig, type AppConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './iam/routes.js';
 import { can } from './iam/principals.js';
+import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE } from './iam/accounts.js';
 
 interface GraphRow {
   id: string;
@@ -140,6 +141,9 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   const resolveGraphActor = (request: FastifyRequest, needOperate: boolean) => {
     const principal = auth.principalForRequest(request);
     if (principal) {
+      if (auth.users.mustChangePassword(principal.tenantId, principal.username)) {
+        throw new ApiError(403, { code: CODE_PASSWORD_CHANGE_REQUIRED, message: PASSWORD_CHANGE_REQUIRED_MESSAGE });
+      }
       if (needOperate && !can(principal.role, 'operate')) {
         throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
       }

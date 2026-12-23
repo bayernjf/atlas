@@ -44,6 +44,13 @@ export function validateUsername(username: string): void {
   }
 }
 
+export const CODE_PASSWORD_CHANGE_REQUIRED = 'AUTH_PASSWORD_CHANGE_REQUIRED';
+export const PASSWORD_CHANGE_REQUIRED_MESSAGE = '该账号仍在使用部署时下发的引导口令，请先修改密码后再使用平台';
+
+export function demoSurfaceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ATLAS_ENV !== 'prod' || env.ATLAS_ENABLE_DEMO_MOCK === '1';
+}
+
 export class DuplicateUserError extends Error {
   constructor() {
     super('用户名已存在');
@@ -153,6 +160,12 @@ export class UserStore {
   verifyCurrentPassword(tenantId: string, username: string, password: string): boolean {
     const account = this.accounts.get(username);
     return Boolean(account && account.tenantId === tenantId && verifyPassword(password, this.hash(account)));
+  }
+
+  mustChangePassword(tenantId: string, username: string, env: NodeJS.ProcessEnv = process.env): boolean {
+    if (demoSurfaceEnabled(env)) return false;
+    const account = this.accounts.get(username);
+    return Boolean(account && account.tenantId === tenantId && account.passwordRotatedAt === null);
   }
 
   private record(account: Account): AccountRecord {
