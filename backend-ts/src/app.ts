@@ -20,6 +20,7 @@ import { registerAuditRoutes } from './audit/routes.js';
 import { registerFeedbackRoutes } from './feedback/routes.js';
 import { registerUsageRoutes } from './usage/routes.js';
 import { registerCardRoutes } from './cards/routes.js';
+import { registerA2ARoutes } from './a2a/routes.js';
 import { registerScheduleRoutes } from './schedules/routes.js';
 import { registerModelRoutes } from './models/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
@@ -209,6 +210,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerFeedbackRoutes(app, auth, pool);
   registerUsageRoutes(app, auth, pool);
   registerCardRoutes(app, auth);
+  registerA2ARoutes(app);
   registerScheduleRoutes(app, auth);
   registerModelRoutes(app, auth, { store: modelConfig, getProvider: getSecretProvider, storageBackend, pool });
 
