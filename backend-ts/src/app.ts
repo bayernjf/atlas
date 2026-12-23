@@ -7,6 +7,8 @@ import { Pool } from 'pg';
 import { z } from 'zod';
 
 import { loadConfig, type AppConfig } from './config.js';
+import { ApiError } from './errors.js';
+import { registerAuthRoutes } from './iam/routes.js';
 
 interface GraphRow {
   id: string;
@@ -17,16 +19,6 @@ interface GraphRow {
 
 interface Database {
   graphs: GraphRow;
-}
-
-class ApiError extends Error {
-  constructor(
-    readonly statusCode: number,
-    readonly detail: unknown,
-  ) {
-    super(typeof detail === 'string' ? detail : 'api error');
-    this.name = 'ApiError';
-  }
 }
 
 function constantTimeEquals(a: string, b: string): boolean {
@@ -91,6 +83,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
       instance: request.url,
     });
   });
+
+  registerAuthRoutes(app);
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
 
