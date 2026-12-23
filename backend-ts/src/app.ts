@@ -31,6 +31,7 @@ import { registerAgentRoutes } from './agents/routes.js';
 import { registerEmbedRoutes } from './embeds/routes.js';
 import { registerMemoryRoutes } from './memory/routes.js';
 import { registerModelHubSsoRoutes } from './iam/model_hub_sso.js';
+import { registerDemoRoutes } from './demo/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -253,6 +254,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerAgentRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerEmbedRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerMemoryRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerDemoRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {
