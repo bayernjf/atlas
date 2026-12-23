@@ -19,6 +19,8 @@ import { registerOpenApi } from './openapi.js';
 import { registerAuditRoutes } from './audit/routes.js';
 import { registerFeedbackRoutes } from './feedback/routes.js';
 import { registerUsageRoutes } from './usage/routes.js';
+import { registerCardRoutes } from './cards/routes.js';
+import { registerScheduleRoutes } from './schedules/routes.js';
 import { registerModelRoutes } from './models/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
@@ -206,6 +208,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerAuditRoutes(app, auth, pool);
   registerFeedbackRoutes(app, auth, pool);
   registerUsageRoutes(app, auth, pool);
+  registerCardRoutes(app, auth);
+  registerScheduleRoutes(app, auth);
   registerModelRoutes(app, auth, { store: modelConfig, getProvider: getSecretProvider, storageBackend, pool });
 
   app.get('/api/graphs', async (request) => {
