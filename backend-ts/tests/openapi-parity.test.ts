@@ -64,7 +64,7 @@ describe('OpenAPI generation and Python snapshot parity', () => {
       expect(parity.tsRoutes).toContain('GET /api/audit/export');
       expect(parity.tsRoutes).toContain('POST /api/feedback');
       expect(parity.tsRoutes).toContain('GET /api/feedback');
-      expect(parity.missing).toContain('POST /api/approvals/{token}/decision');
+      expect(parity.missing).toContain('POST /api/channels');
     } finally {
       built.app.close();
       built.db.destroy();
