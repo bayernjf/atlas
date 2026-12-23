@@ -30,6 +30,7 @@ import { registerMonitoringRoutes } from './monitoring/routes.js';
 import { registerAgentRoutes } from './agents/routes.js';
 import { registerEmbedRoutes } from './embeds/routes.js';
 import { registerMemoryRoutes } from './memory/routes.js';
+import { registerModelHubSsoRoutes } from './iam/model_hub_sso.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -151,6 +152,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     ...(iamUsers ? { users: iamUsers } : {}),
     ...(iamSessions ? { sessions: iamSessions } : {}),
   });
+
+  registerModelHubSsoRoutes(app, auth.sessions);
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: demoSurfaceEnabled() }));
 
