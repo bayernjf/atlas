@@ -17,6 +17,7 @@ import { can } from './iam/principals.js';
 import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE, demoSurfaceEnabled } from './iam/accounts.js';
 import { registerOpenApi } from './openapi.js';
 import { registerAuditRoutes } from './audit/routes.js';
+import { registerFeedbackRoutes } from './feedback/routes.js';
 
 interface GraphRow {
   id: string;
@@ -190,6 +191,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   };
 
   registerAuditRoutes(app, auth, pool);
+  registerFeedbackRoutes(app, auth, pool);
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
