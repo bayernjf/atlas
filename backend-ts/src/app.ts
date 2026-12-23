@@ -24,6 +24,7 @@ import { registerA2ARoutes } from './a2a/routes.js';
 import { registerScheduleRoutes } from './schedules/routes.js';
 import { registerModelRoutes } from './models/routes.js';
 import { registerGraphRoutes } from './graph/routes.js';
+import { registerRolloutRoutes } from './routing/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -216,6 +217,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerModelRoutes(app, auth, { store: modelConfig, getProvider: getSecretProvider, storageBackend, pool });
 
   registerGraphRoutes(app, pool, { resolveActor: resolveGraphActor });
+  registerRolloutRoutes(app, pool, { resolveActor: resolveGraphActor });
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
