@@ -19,6 +19,9 @@ import { registerOpenApi } from './openapi.js';
 import { registerAuditRoutes } from './audit/routes.js';
 import { registerFeedbackRoutes } from './feedback/routes.js';
 import { registerUsageRoutes } from './usage/routes.js';
+import { registerModelRoutes } from './models/routes.js';
+import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
+import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
 interface GraphRow {
   id: string;
@@ -68,6 +71,8 @@ export interface AppOptions {
   iamStorage?: 'memory' | 'pg';
   iamUsers?: AuthUserStore;
   iamSessions?: AuthSessionStore;
+  modelConfig?: ModelConfigStore;
+  secretProvider?: SecretProvider;
 }
 
 export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database>; auth: ReturnType<typeof registerAuthRoutes>; openapi: ReturnType<typeof registerOpenApi> } {
@@ -121,7 +126,14 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
         );
       }
     : undefined;
-  const iamStorage = options.iamStorage ?? (config.storageBackend ?? readStorageBackend());
+  const storageBackend = config.storageBackend ?? readStorageBackend();
+  const iamStorage = options.iamStorage ?? storageBackend;
+  const modelConfig = options.modelConfig ?? (storageBackend === 'pg' ? new PgModelConfigStore(pool) : new InMemoryModelConfigStore());
+  let secretProvider = options.secretProvider;
+  const getSecretProvider = (): SecretProvider => {
+    secretProvider ??= buildSecretProviderFromEnv();
+    return secretProvider;
+  };
   const iamUsers = options.iamUsers ?? (iamStorage === 'pg' ? new PgUserStore(pool) : undefined);
   const iamSessions = options.iamSessions ?? (iamStorage === 'pg' ? new PgSessionStore(pool) : undefined);
   const auth = registerAuthRoutes(app, {
@@ -194,6 +206,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerAuditRoutes(app, auth, pool);
   registerFeedbackRoutes(app, auth, pool);
   registerUsageRoutes(app, auth, pool);
+  registerModelRoutes(app, auth, { store: modelConfig, getProvider: getSecretProvider, storageBackend, pool });
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
