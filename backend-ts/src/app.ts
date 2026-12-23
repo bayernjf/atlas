@@ -39,6 +39,8 @@ import { registerConnectionRoutes } from './connections/routes.js';
 import { registerShadowRoutes } from './shadow/routes.js';
 import { registerApprovalRoutes } from './approvals/routes.js';
 import { registerReflectionRoutes } from './reflection/routes.js';
+import { registerChannelRoutes } from './channels/routes.js';
+import { registerOpenApiImportRoutes } from './openapi_imports/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -101,6 +103,13 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     dialect: new PostgresDialect({ pool }),
   });
   const app = Fastify({ logger: options.logger ?? false, routerOptions: { maxParamLength: 4096 } });
+  app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {
+    const raw = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
+    (request as FastifyRequest & { rawBody?: Buffer }).rawBody = raw;
+    if (raw.length === 0) { done(null, {}); return; }
+    try { done(null, JSON.parse(raw.toString('utf8'))); }
+    catch { const error = new Error('请求体不是合法 JSON') as Error & { statusCode?: number }; error.statusCode = 400; done(error, undefined); }
+  });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
@@ -269,6 +278,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerShadowRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerApprovalRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerReflectionRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerChannelRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerOpenApiImportRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {

@@ -22,7 +22,7 @@ export interface OpenApiRegistry {
 
 export function normalizeFastifyPath(url: string): string {
   const noQuery = url.split('?')[0] ?? url;
-  return noQuery.replace(/:([A-Za-z0-9_]+)/g, '{$1}');
+  return noQuery.replace(/:([A-Za-z0-9_]+)/g, '{$1}').replace(/\/\*$/, '/{topic:path}');
 }
 
 function operationId(method: string, path: string): string {
