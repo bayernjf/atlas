@@ -18,6 +18,7 @@ import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE, demoSu
 import { registerOpenApi } from './openapi.js';
 import { registerAuditRoutes } from './audit/routes.js';
 import { registerFeedbackRoutes } from './feedback/routes.js';
+import { registerUsageRoutes } from './usage/routes.js';
 
 interface GraphRow {
   id: string;
@@ -192,6 +193,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
 
   registerAuditRoutes(app, auth, pool);
   registerFeedbackRoutes(app, auth, pool);
+  registerUsageRoutes(app, auth, pool);
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
