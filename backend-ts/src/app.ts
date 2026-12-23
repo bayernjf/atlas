@@ -41,6 +41,8 @@ import { registerApprovalRoutes } from './approvals/routes.js';
 import { registerReflectionRoutes } from './reflection/routes.js';
 import { registerChannelRoutes } from './channels/routes.js';
 import { registerOpenApiImportRoutes } from './openapi_imports/routes.js';
+import { registerExperimentRoutes } from './experiments/routes.js';
+import { registerAdapterRoutes } from './adapters/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -280,6 +282,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerReflectionRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerChannelRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerOpenApiImportRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerExperimentRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerAdapterRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {

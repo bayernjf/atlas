@@ -226,13 +226,13 @@ export class PgRoutingStore {
     return state;
   }
 
-  async start(graphId: string, tenant: string, versions: number[]): Promise<RolloutState> {
+  async start(graphId: string, tenant: string, versions: number[], stable?: number, candidate?: number): Promise<RolloutState> {
     const { state } = await this.withState(tenant, graphId, (current) => {
       if (current.config === null) throw new RolloutError('尚未配置灰度规则，无法启动 canary（先 PUT rollout 配置）');
       if (current.status !== 'idle') throw new RolloutError(`当前状态 ${current.status} 不可启动 canary（仅 idle 可启动）`);
       if (versions.length < 2) throw new RolloutError('发布版本不足 2 个：canary 需要 stable 与 candidate 两个发布版');
-      current.stable = versions[versions.length - 2]!;
-      current.candidate = versions[versions.length - 1]!;
+      current.stable = stable ?? versions[versions.length - 2]!;
+      current.candidate = candidate ?? versions[versions.length - 1]!;
       current.status = 'canary';
       current.startedAt = nowIso();
       current.rolledBackAt = null;

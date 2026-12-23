@@ -251,6 +251,67 @@ export function registerDemoRoutes(app: FastifyInstance, pool: Pool, deps: Actor
     return { reset: true };
   });
 
+  app.post('/api/evaluations', { schema: { operationId: 'run_evaluation' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'administer');
+    const body = request.body;
+    if (!isRecord(body) || typeof body.graph_id !== 'string') {
+      throw new ApiError(422, '评估任务形状非法（Field required）');
+    }
+    const task = body.task;
+    if (!isRecord(task)) throw new ApiError(422, '评估任务形状非法（Field required）');
+    const taskId = task.task_id;
+    if (typeof taskId !== 'string' || taskId.length < 1 || taskId.length > 64) {
+      throw new ApiError(422, '评估任务形状非法（String should have at least 1 character）');
+    }
+    const cases = task.test_cases;
+    if (!Array.isArray(cases) || cases.length < 1 || cases.length > 200) {
+      throw new ApiError(422, '评估任务形状非法（List should have at least 1 item after validation, not 0）');
+    }
+    const metrics = task.metrics === undefined ? ['task_success_rate', 'average_steps', 'decision_accuracy'] : task.metrics;
+    const known = new Set(['task_success_rate', 'average_steps', 'decision_accuracy']);
+    if (!Array.isArray(metrics) || metrics.some((m) => typeof m !== 'string' || !known.has(m))) {
+      throw new ApiError(422, '评估任务形状非法（Input should be \'task_success_rate\', \'average_steps\' or \'decision_accuracy\'）');
+    }
+    if (new Set(metrics).size !== metrics.length) throw new ApiError(422, '评估任务形状非法（metrics 不能重复）');
+    for (const item of cases) {
+      if (!isRecord(item)) throw new ApiError(422, '评估任务形状非法（Input should be a valid dictionary or instance of TestCase）');
+      if (item.inputs !== undefined && !isRecord(item.inputs)) throw new ApiError(422, '评估任务形状非法（Input should be a valid dictionary）');
+      const expected = item.expected;
+      if (!isRecord(expected) || (expected.action == null && expected.verify == null)) {
+        throw new ApiError(422, '评估任务形状非法（每个测试用例必须声明 expected.action 或 expected.verify）');
+      }
+    }
+    const graph = await pool.query('SELECT 1 FROM graphs WHERE tenant_id=$1 AND id=$2', [tenant, body.graph_id]);
+    if (graph.rowCount === 0) {
+      const version = await pool.query('SELECT 1 FROM graph_versions WHERE tenant_id=$1 AND graph_id=$2 LIMIT 1', [tenant, body.graph_id]);
+      if (version.rowCount === 0) throw new ApiError(404, `Graph 不存在：${body.graph_id}`);
+    }
+    // 离线批评估需要完整图运行时 run_graph + 决策客户端；TS 侧执行器尚未迁移，显式失败不伪造结果。
+    throw new ApiError(501, '评估执行器尚未迁移（依赖图运行时 run_graph 与决策客户端）');
+  });
+
+  app.get('/api/evaluations', { schema: { operationId: 'list_evaluations' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'administer');
+    const raw = (request.query as { limit?: string }).limit;
+    let limit = 50;
+    if (raw !== undefined) {
+      if (!/^-?\d+$/.test(raw)) throw new ApiError(422, [{ loc: ['query', 'limit'], msg: 'Input should be a valid integer' }]);
+      limit = Number.parseInt(raw, 10);
+      if (limit < 1 || limit > 200) throw new ApiError(422, [{ loc: ['query', 'limit'], msg: 'Input should be between 1 and 200' }]);
+    }
+    const rows = await pool.query(
+      'SELECT id, task_id, graph_id, summary, cases, created_at FROM evaluations WHERE tenant_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2',
+      [tenant, limit]);
+    return {
+      items: rows.rows.map((row) => ({
+        id: row.id, task_id: row.task_id, graph_id: row.graph_id,
+        summary: typeof row.summary === 'string' ? JSON.parse(row.summary) : row.summary,
+        cases: typeof row.cases === 'string' ? JSON.parse(row.cases) : row.cases,
+        created_at: row.created_at,
+      })),
+    };
+  });
+
   app.get('/demo/shop', { schema: { operationId: 'demo_shop_console' } }, async (_request, reply) => {
     requireDemo();
     return reply.code(200).type('text/html; charset=utf-8').send(CONSOLE_HTML);

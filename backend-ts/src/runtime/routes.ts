@@ -276,6 +276,28 @@ export function registerRuntimeRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     throw new ApiError(404, { code: 'WAIT_TOKEN_NOT_FOUND', message: `等待不存在或已清理：${token}` });
   });
 
+  app.get('/api/runs/:run_id/cycle', { schema: { operationId: 'get_run_cycle' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const { run_id: runId } = request.params as { run_id: string };
+    const result = await pool.query<{ cycle_group_id: string | null }>(
+      'SELECT cycle_group_id FROM runs WHERE tenant_id=$1 AND id=$2', [tenant, runId]);
+    if (!result.rows[0] || !result.rows[0].cycle_group_id) {
+      throw new ApiError(404, `该运行不属于任何圈会话：${runId}`);
+    }
+    throw new ApiError(404, `圈会话不存在或已过期：${runId}`);
+  });
+
+  app.post('/api/runs/:run_id/cycle/stop', { schema: { operationId: 'stop_run_cycle' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'operate');
+    const { run_id: runId } = request.params as { run_id: string };
+    const result = await pool.query<{ cycle_group_id: string | null }>(
+      'SELECT cycle_group_id FROM runs WHERE tenant_id=$1 AND id=$2', [tenant, runId]);
+    if (!result.rows[0] || !result.rows[0].cycle_group_id) {
+      throw new ApiError(404, `该运行不属于任何圈会话：${runId}`);
+    }
+    throw new ApiError(404, `圈会话不存在或已过期：${runId}`);
+  });
+
   app.get('/api/debug', { schema: { operationId: 'debug_list' } }, async (request) => {
     await deps.resolveActor(request, 'read');
     return { items: [] };
