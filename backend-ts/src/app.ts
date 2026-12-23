@@ -16,6 +16,7 @@ import { PgSessionStore } from './iam/pg_sessions.js';
 import { can } from './iam/principals.js';
 import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE, demoSurfaceEnabled } from './iam/accounts.js';
 import { registerOpenApi } from './openapi.js';
+import { registerAuditRoutes } from './audit/routes.js';
 
 interface GraphRow {
   id: string;
@@ -187,6 +188,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
       actor: String(request.headers['x-atlas-actor'] ?? 'ts-spike'),
     };
   };
+
+  registerAuditRoutes(app, auth, pool);
 
   app.get('/api/graphs', async (request) => {
     const { tenant } = await resolveGraphActor(request, false);
