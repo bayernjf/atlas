@@ -7,6 +7,9 @@ import {
   OnCallEmptyError, PgMonitoringStore, RuleUpdateError, isSilenceActive, maskAlertSecret,
   onCallProjection, type Silence,
 } from './pg_store.js';
+import {
+  PgRunStore, aggregateRuns, reportCsv, reportWindow, type GroupBy,
+} from './runs.js';
 
 export interface MonitoringRouteDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -60,6 +63,32 @@ function parseFutureExpiresAt(value: unknown, errors: string[]): string | null {
   }
   if (parsed <= Date.now()) errors.push('expires_at 必须是未来时刻');
   return text;
+}
+
+function parseStrictInt(raw: string | undefined): number | null {
+  if (raw === undefined || !/^-?\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseReportParams(
+  request: FastifyRequest,
+  withFormat: boolean,
+): { graphId: string | undefined; days: number; groupBy: GroupBy; format: 'csv' | 'json' } {
+  const graphRaw = queryValue(request, 'graph_id');
+  const graphId = graphRaw ? graphRaw : undefined;
+  const daysRaw = queryValue(request, 'days');
+  const days = daysRaw === undefined ? 7 : parseStrictInt(daysRaw);
+  if (days === null || days < 1 || days > 90) throw new ApiError(422, 'days 必须是 1-90 之间的整数');
+  const groupRaw = queryValue(request, 'group_by') ?? 'day';
+  if (groupRaw !== 'day' && groupRaw !== 'version') throw new ApiError(422, 'group_by 只允许 day 或 version');
+  let format: 'csv' | 'json' = 'csv';
+  if (withFormat) {
+    const formatRaw = queryValue(request, 'format') ?? 'csv';
+    if (formatRaw !== 'csv' && formatRaw !== 'json') throw new ApiError(422, 'format 只允许 csv 或 json');
+    format = formatRaw;
+  }
+  return { graphId, days, groupBy: groupRaw, format };
 }
 
 function withActive(silence: Silence): Record<string, unknown> {
@@ -256,5 +285,57 @@ export function registerMonitoringRoutes(app: FastifyInstance, pool: Pool, deps:
       if (error instanceof OnCallEmptyError) throw new ApiError(409, error.message);
       throw error;
     }
+  });
+  app.get('/api/monitoring/metrics', { schema: { operationId: 'monitoring_metrics' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    return new PgRunStore(pool, tenant).snapshotMetrics();
+  });
+
+  app.get('/api/monitoring/runs', { schema: { operationId: 'monitoring_runs' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const limitRaw = queryValue(request, 'limit');
+    const limit = limitRaw === undefined ? 50 : parseStrictInt(limitRaw);
+    if (limit === null || limit < 1 || limit > 200) {
+      throw new ApiError(422, 'limit 必须是 1-200 之间的整数');
+    }
+    const graphRaw = queryValue(request, 'graph_id');
+    const agentRaw = queryValue(request, 'agent_id');
+    const runs = await new PgRunStore(pool, tenant).listRuns({
+      graphId: graphRaw || undefined, agentId: agentRaw || undefined, limit,
+    });
+    return { items: runs.map(({ spans: _spans, ...rest }) => rest) };
+  });
+
+  app.get('/api/monitoring/runs/:run_id/trace', { schema: { operationId: 'monitoring_run_trace' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const { run_id: runId } = request.params as { run_id: string };
+    const run = await new PgRunStore(pool, tenant).getRun(runId);
+    if (!run) throw new ApiError(404, '运行记录不存在');
+    return { id: run.id, trace_id: run.trace_id, spans: run.spans };
+  });
+
+  app.get('/api/monitoring/report', { schema: { operationId: 'monitoring_report' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const { graphId, days, groupBy } = parseReportParams(request, false);
+    const { since, until } = reportWindow(days);
+    const runs = await new PgRunStore(pool, tenant).listRunsForReport(graphId, since, until);
+    return { since, until, group_by: groupBy, buckets: aggregateRuns(runs, groupBy) };
+  });
+
+  app.get('/api/monitoring/report/export', { schema: { operationId: 'monitoring_report_export' } }, async (request, reply) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const { graphId, days, groupBy, format } = parseReportParams(request, true);
+    const { since, until } = reportWindow(days);
+    const runs = await new PgRunStore(pool, tenant).listRunsForReport(graphId, since, until);
+    const buckets = aggregateRuns(runs, groupBy);
+    const scope = graphId ?? 'all';
+    if (format === 'json') {
+      reply.header('content-disposition', `attachment; filename="run-report-${scope}.json"`);
+      reply.type('application/json');
+      return reply.send(JSON.stringify({ since, until, group_by: groupBy, buckets }));
+    }
+    reply.header('content-disposition', `attachment; filename="run-report-${scope}.csv"`);
+    reply.type('text/csv; charset=utf-8');
+    return reply.send(reportCsv(buckets));
   });
 }
