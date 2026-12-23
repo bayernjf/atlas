@@ -20,6 +20,8 @@ describe('Atlas S0 T0/T1 minimal Fastify service (real PG16)', () => {
   let pool: Pool;
   let close: () => Promise<void>;
   let app: ReturnType<typeof buildApp>['app'];
+  const dbSelectGraph = async (targetPool: Pool, tenantId: string) =>
+    (await targetPool.query('SELECT id, definition FROM graphs WHERE tenant_id = $1', [tenantId])).rows;
 
   beforeAll(async () => {
     await admin.query(`CREATE DATABASE ${dbName}`);
@@ -140,5 +142,44 @@ describe('Atlas S0 T0/T1 minimal Fastify service (real PG16)', () => {
         path: '/api/graphs',
       },
     ]);
+  });
+
+  it('accepts IAM session principals and enforces role capability on graph writes', async () => {
+    const login = async (username: string, password: string) => {
+      const res = await app!.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password } });
+      expect(res.statusCode).toBe(200);
+      return res.json() as { token: string };
+    };
+    const viewer = await login('viewer-a', 'viewer123');
+    const viewerList = await app!.inject({
+      method: 'GET', url: '/api/graphs', headers: { authorization: `Bearer ${viewer.token}`, 'x-atlas-tenant': 'wrong' },
+    });
+    expect(viewerList.statusCode).toBe(200);
+    expect(viewerList.json()).toEqual({ items: [] });
+    const viewerWrite = await app!.inject({
+      method: 'POST', url: '/api/graphs', headers: { authorization: `Bearer ${viewer.token}` },
+      payload: { version: 1, nodes: [] },
+    });
+    expect(viewerWrite.statusCode).toBe(403);
+    expect(viewerWrite.json()).toEqual({
+      detail: { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' },
+    });
+
+    const operator = await login('operator-a', 'operator123');
+    const write = await app!.inject({
+      method: 'POST', url: '/api/graphs',
+      headers: { cookie: `atlas_session=${operator.token}` },
+      payload: { version: 1, nodes: [] },
+    });
+    expect(write.statusCode).toBe(200);
+    const graph = await dbSelectGraph(pool!, 't1');
+    expect(graph).toHaveLength(1);
+    const audit = await pool!.query(
+      "SELECT tenant_id, actor, action, status_code, path FROM audit_events WHERE tenant_id = 't1' AND action = 'POST /api/graphs'",
+    );
+    expect(audit.rows).toEqual([{
+      tenant_id: 't1', actor: 'operator-a', action: 'POST /api/graphs',
+      status_code: 201, path: '/api/graphs',
+    }]);
   });
 });

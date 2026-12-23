@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { loadConfig, type AppConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './iam/routes.js';
+import { can } from './iam/principals.js';
 
 interface GraphRow {
   id: string;
@@ -84,7 +85,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     });
   });
 
-  registerAuthRoutes(app);
+  const auth = registerAuthRoutes(app);
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
 
@@ -124,9 +125,27 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     return reply.code(200).header('content-type', 'text/plain; version=0.0.4; charset=utf-8').send(body);
   });
 
-  app.get('/api/graphs', async (request) => {
+  const resolveGraphActor = (request: FastifyRequest, needOperate: boolean) => {
+    const principal = auth.principalForRequest(request);
+    if (principal) {
+      if (needOperate && !can(principal.role, 'operate')) {
+        throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+      }
+      return { tenant: principal.tenantId, actor: principal.username };
+    }
     requireToken(request, config.apiToken);
-    const tenant = String(request.headers['x-atlas-tenant'] ?? 'demo');
+    const role = String(request.headers['x-atlas-role'] ?? 'operate');
+    if (needOperate && role !== 'operate' && role !== 'admin') {
+      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+    }
+    return {
+      tenant: String(request.headers['x-atlas-tenant'] ?? 'demo'),
+      actor: String(request.headers['x-atlas-actor'] ?? 'ts-spike'),
+    };
+  };
+
+  app.get('/api/graphs', async (request) => {
+    const { tenant } = resolveGraphActor(request, false);
     const rows = await db
       .selectFrom('graphs')
       .select(['id', 'node_count', 'updated_at'])
@@ -137,17 +156,11 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   });
 
   app.post('/api/graphs', async (request) => {
-    requireToken(request, config.apiToken);
-    const role = String(request.headers['x-atlas-role'] ?? 'operate');
-    if (role !== 'operate' && role !== 'admin') {
-      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
-    }
+    const { tenant, actor } = resolveGraphActor(request, true);
     const parsed = CreateGraphBody.safeParse(request.body);
     if (!parsed.success) {
       throw new ApiError(422, { code: 'GRAPH_VALIDATION_ERROR', message: '图定义无效', issues: parsed.error.issues });
     }
-    const tenant = String(request.headers['x-atlas-tenant'] ?? 'demo');
-    const actor = String(request.headers['x-atlas-actor'] ?? 'ts-spike');
     const body = parsed.data;
     const client = await pool.connect();
     try {

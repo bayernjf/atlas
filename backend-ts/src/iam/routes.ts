@@ -8,7 +8,7 @@ import { LoginThrottle } from './throttle.js';
 
 const LoginBody = z.object({ username: z.string(), password: z.string() });
 
-function presentedToken(request: FastifyRequest): string | null {
+export function presentedToken(request: FastifyRequest): string | null {
   if ('authorization' in request.headers) {
     const header = request.headers.authorization;
     if (typeof header !== 'string') return null;
@@ -50,11 +50,18 @@ export interface AuthRouteDeps {
   now?: () => number;
 }
 
-export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): void {
+export interface AuthService {
+  sessions: SessionStore;
+  throttle: LoginThrottle;
+  principalForRequest(request: FastifyRequest): ReturnType<SessionStore['principalForToken']>;
+}
+
+export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): AuthService {
   const sessions = deps.sessions ?? new SessionStore();
   const throttle = deps.throttle ?? new LoginThrottle();
   const now = deps.now ?? (() => Date.now() / 1000);
   const env = process.env;
+  const principalForRequest = (request: FastifyRequest) => sessions.principalForToken(presentedToken(request), now());
 
   const requirePrincipal = (request: FastifyRequest) => {
     const token = presentedToken(request);
@@ -100,4 +107,5 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     return { logged_out: true };
   });
 
+  return { sessions, throttle, principalForRequest };
 }
