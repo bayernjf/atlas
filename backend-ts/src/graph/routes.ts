@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { ApiError } from '../errors.js';
 import { PgGraphStore } from './store.js';
+import { diffGraph, diffSummary } from './diff.js';
+import { subgraphUpgradePlan } from './upgrades.js';
 import type { Pool } from 'pg';
 
 export interface GraphRouteDeps {
@@ -15,13 +17,17 @@ function queryValue(request: FastifyRequest, name: string): unknown {
 }
 
 /** 对齐 Python FastAPI `int | None` query 解析：非法整数 → 422。 */
-function parseReleaseVersion(raw: unknown): number | null {
+function parseOptionalInt(raw: unknown, name: string): number | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim();
   if (!/^-?\d+$/.test(text)) {
-    throw new ApiError(422, [{ message: 'releaseVersion 必须为整数', received: raw }]);
+    throw new ApiError(422, [{ message: `${name} 必须为整数`, received: raw }]);
   }
   return Number.parseInt(text, 10);
+}
+
+function parseReleaseVersion(raw: unknown): number | null {
+  return parseOptionalInt(raw, 'releaseVersion');
 }
 
 export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: GraphRouteDeps): void {
@@ -43,5 +49,51 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
     const { tenant } = await deps.resolveActor(request, false);
     const { graph_id: graphId } = request.params as { graph_id: string };
     return { items: await store.listVersions(graphId, tenant) };
+  });
+
+  app.get('/api/graphs/:graph_id/diff', { schema: { operationId: 'graph_diff' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, false);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const fromVersion = parseOptionalInt(queryValue(request, 'fromVersion'), 'fromVersion');
+    const toVersion = parseOptionalInt(queryValue(request, 'toVersion'), 'toVersion');
+    const toRaw = toVersion === null
+      ? await store.get(graphId, tenant)
+      : await store.get(graphId, tenant, toVersion);
+    if (toRaw === null) {
+      throw new ApiError(404, `Graph 或目标版本不存在：${graphId}`);
+    }
+    let fromRaw: Record<string, unknown>;
+    let fromLabel: number | null;
+    if (fromVersion === null) {
+      const versions = await store.listVersions(graphId, tenant);
+      if (versions.length > 0) {
+        fromLabel = versions[versions.length - 1]!;
+        fromRaw = (await store.get(graphId, tenant, fromLabel)) ?? {};
+      } else {
+        fromLabel = null;
+        fromRaw = {};
+      }
+    } else {
+      fromLabel = fromVersion;
+      const loaded = await store.get(graphId, tenant, fromVersion);
+      if (loaded === null) throw new ApiError(404, `基线版本不存在：${fromVersion}`);
+      fromRaw = loaded;
+    }
+    const diff = diffGraph(fromRaw, toRaw);
+    return {
+      graphId,
+      fromVersion: fromLabel,
+      toVersion,
+      summary: diffSummary(diff),
+      diff,
+    };
+  });
+
+  app.get('/api/graphs/:graph_id/subgraph-upgrades', { schema: { operationId: 'subgraph_upgrades' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, false);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const plan = await subgraphUpgradePlan(store, graphId, tenant);
+    if (plan === null) throw new ApiError(404, `Graph 不存在：${graphId}`);
+    return { items: plan };
   });
 }
