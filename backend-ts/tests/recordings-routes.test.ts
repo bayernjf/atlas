@@ -88,4 +88,37 @@ describe('Recording CRUD routes (real PG16)', () => {
     expect((await built.app.inject({ method: 'DELETE', url: '/api/recordings/rec-1', headers: operatorA })).json()).toEqual({ deleted: true });
     expect((await built.app.inject({ method: 'DELETE', url: '/api/recordings/rec-1', headers: operatorA })).statusCode).toBe(404);
   });
+
+  it('renders a bilingual operation guide from graph branches and recorded outputs', async () => {
+    await pool.query(
+      `INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at) VALUES
+       ('g-guide', 't1', '{"nodes":[
+          {"id":"t0","type":"trigger","name":"收到退款申请"},
+          {"id":"d1","type":"condition","name":"金额是否超过 100","config":{"branches":[{"label":"大额","expression":"amount > 100","target":"h1"}],"defaultTarget":"m1"}},
+          {"id":"h1","type":"human_approval","name":"人工复核"},
+          {"id":"m1","type":"message","name":"自动通过"}
+        ],"edges":[{"id":"e1","source":"t0","target":"d1"}]}'::jsonb, 4, '2026-01-01T00:00:00Z')`,
+    );
+    const created = await built.app.inject({
+      method: 'POST', url: '/api/recordings', headers: operatorA,
+      payload: {
+        name: '退款指引', graph_id: 'g-guide', inputs: { amount: 150, urgent: true }, status: 'recorded',
+        steps: [{ node_id: 't0', node_type: 'trigger', output: { received: true } }],
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id;
+    const guide = await built.app.inject({ method: 'GET', url: `/api/recordings/${id}/guide?lang=en`, headers: operatorA });
+    expect(guide.statusCode).toBe(200);
+    expect(guide.json()).toMatchObject({
+      lang: 'en', caseId: id, fromRecordedPath: true,
+      inputs: [{ key: 'amount', type: 'integer' }, { key: 'urgent', type: 'boolean' }],
+    });
+    expect(guide.json().markdown).toContain('# Operation guide — 退款指引');
+    expect(guide.json().markdown).toContain('If `amount > 100` → go to step 3');
+    expect(guide.json().markdown).toContain('Otherwise → go to step 4');
+    expect(guide.json().outline[1].branches[0]).toMatchObject({ when: 'amount > 100', next: 'h1', nextOrder: 3 });
+    expect(guide.json().outline[0].output).toBe('{"received":true}');
+    expect((await built.app.inject({ method: 'GET', url: '/api/recordings/nope/guide', headers: operatorA })).statusCode).toBe(404);
+  });
 });

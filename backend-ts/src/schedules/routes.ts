@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { Pool } from 'pg';
 import { z } from 'zod';
 
 import { ApiError } from '../errors.js';
 import { can } from '../iam/principals.js';
 import type { AuthService } from '../iam/routes.js';
 import {
-  CronExpressionError, formatUtcIso, nextFireUtc, resolveTimeZone, validateCron,
+  CronExpressionError, formatUtcIso, nextFireUtc, parseCron, resolveTimeZone, validateCron,
 } from '../scheduling/cron.js';
 
 const MAX_CRON_PREVIEW_HITS = 3;
@@ -15,7 +16,7 @@ const CronPreviewBody = z.object({
   timeZone: z.string().default('UTC'),
 });
 
-export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService): void {
+export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService, pool?: Pool): void {
   app.post('/api/schedules/cron-preview', async (request: FastifyRequest) => {
     const resolved = await auth.requireBusinessPrincipal(request);
     if (!can(resolved.principal.role, 'read')) {
@@ -47,5 +48,89 @@ export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService):
       cursor = upcoming;
     }
     return { valid: true, message: '', nextFireAt: hits, timeZone };
+  });
+
+  const requireRole = async (request: FastifyRequest, role: 'read' | 'operate') => {
+    const resolved = await auth.requireBusinessPrincipal(request);
+    if (!can(resolved.principal.role, role)) {
+      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+    }
+    return resolved.principal;
+  };
+  const toIso = (value: unknown): string | null => {
+    if (value === null || value === undefined) return null;
+    if (value instanceof Date) return formatUtcIso(value);
+    const parsed = new Date(String(value));
+    return Number.isNaN(parsed.getTime()) ? String(value) : formatUtcIso(parsed);
+  };
+  const projection = (row: Record<string, unknown>, now: Date): Record<string, unknown> => {
+    let nextFireAt: string | null = null;
+    try {
+      const spec = parseCron(String(row.cron));
+      const tz = resolveTimeZone(String(row.timezone ?? 'UTC'));
+      const next = nextFireUtc(spec, now, tz);
+      nextFireAt = next ? formatUtcIso(next) : null;
+    } catch { nextFireAt = null; }
+    return {
+      graphId: row.graph_id, scheduleId: row.schedule_id, action: row.action, version: Number(row.version),
+      cron: row.cron, timeZone: String(row.timezone ?? 'UTC'), catchUpMinutes: Number(row.catch_up_minutes ?? 0),
+      overlapPolicy: row.overlap_policy, enabled: Boolean(row.enabled), createdAt: toIso(row.created_at),
+      lastFiredAt: toIso(row.last_fired_at), lastSkippedAt: toIso(row.last_skipped_at),
+      skipCount: Number(row.skip_count ?? 0), nextFireAt,
+    };
+  };
+  const SELECT_COLS = `tenant_id, graph_id, schedule_id, action, version, cron, timezone,
+    catch_up_minutes, overlap_policy, enabled, created_at, last_fired_at, last_skipped_at, skip_count`;
+
+  app.get('/api/schedules', { schema: { operationId: 'schedule_list' } }, async (request) => {
+    if (!pool) throw new ApiError(500, 'database pool unavailable');
+    const principal = await requireRole(request, 'read');
+    const result = await pool.query(
+      `SELECT ${SELECT_COLS} FROM schedules WHERE tenant_id = $1 ORDER BY graph_id, schedule_id`, [principal.tenantId],
+    );
+    const now = new Date();
+    const items: Array<Record<string, unknown>> = [];
+    for (const row of result.rows as Array<Record<string, unknown>>) {
+      const projected = projection(row, now);
+      if (row.action !== 'reflect') {
+        const latest = await pool.query(
+          `SELECT id, status, started_at FROM runs WHERE tenant_id = $1 AND graph_id = $2 ORDER BY started_at DESC LIMIT 1`,
+          [principal.tenantId, row.graph_id],
+        );
+        if (latest.rows[0]) {
+          projected.lastRunId = latest.rows[0].id;
+          projected.lastRunStatus = latest.rows[0].status;
+          projected.lastRunStartedAt = toIso(latest.rows[0].started_at);
+        }
+      }
+      items.push(projected);
+    }
+    return { items };
+  });
+
+  app.post('/api/schedules/:graph_id/enabled', { schema: { operationId: 'schedule_set_enabled' } }, async (request) => {
+    if (!pool) throw new ApiError(500, 'database pool unavailable');
+    const principal = await requireRole(request, 'operate');
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof body.enabled !== 'boolean') throw new ApiError(422, 'enabled 必须是布尔值');
+    if (typeof body.schedule_id !== 'string' || !body.schedule_id.trim()) throw new ApiError(422, 'schedule_id 不能为空');
+    const updated = await pool.query(
+      `UPDATE schedules SET enabled = $1 WHERE tenant_id = $2 AND graph_id = $3 AND schedule_id = $4
+       RETURNING ${SELECT_COLS}`,
+      [body.enabled, principal.tenantId, graphId, body.schedule_id.trim()],
+    );
+    if (!updated.rows[0]) {
+      throw new ApiError(404, `调度不存在：graph=${graphId} schedule=${body.schedule_id.trim()}（可能尚未发布或已被删除）`);
+    }
+    const seqResult = await pool.query<{ seq: string }>(`SELECT nextval('storage_id_seq') AS seq`);
+    const seq = Number(seqResult.rows[0]?.seq);
+    await pool.query(
+      `INSERT INTO audit_events (tenant_id, id, seq, actor, action, status_code, path, ip, at)
+       VALUES ($1, $2, $3, $4, $5, 200, $6, $7, $8)`,
+      [principal.tenantId, `aud-${seq}`, seq, principal.username,
+        body.enabled ? 'schedule.enable' : 'schedule.disable', request.url, request.ip, formatUtcIso(new Date())],
+    );
+    return projection(updated.rows[0] as Record<string, unknown>, new Date());
   });
 }

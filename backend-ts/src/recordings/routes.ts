@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 
 import { ApiError } from '../errors.js';
 import { PgGraphStore } from '../graph/store.js';
+import { renderGuide } from './guide.js';
 import type { Capability } from '../templates/routes.js';
 
 interface ActorDeps {
@@ -143,6 +144,18 @@ export function registerRecordingRoutes(app: FastifyInstance, pool: Pool, deps: 
         };
       }),
     };
+  });
+
+  app.get('/api/recordings/:case_id/guide', { schema: { operationId: 'recording_guide' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const { case_id: caseId } = request.params as { case_id: string };
+    const query = request.query as Record<string, unknown>;
+    const lang = typeof query.lang === 'string' ? query.lang : 'zh';
+    const result = await pool.query<RecordingRow>(
+      `SELECT ${SELECT_COLS} FROM recordings WHERE id = $1 AND tenant_id = $2`, [caseId, tenant],
+    );
+    if (!result.rows[0]) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    return renderGuide(toCase(result.rows[0]) as { id: string; name: string; graph: unknown; inputs: unknown; steps: unknown }, lang);
   });
 
   app.get('/api/recordings/:case_id', { schema: { operationId: 'recording_get' } }, async (request) => {

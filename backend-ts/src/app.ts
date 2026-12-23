@@ -37,6 +37,8 @@ import { registerUserTemplateRoutes } from './templates/user_routes.js';
 import { registerRecordingRoutes } from './recordings/routes.js';
 import { registerConnectionRoutes } from './connections/routes.js';
 import { registerShadowRoutes } from './shadow/routes.js';
+import { registerApprovalRoutes } from './approvals/routes.js';
+import { registerReflectionRoutes } from './reflection/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -227,7 +229,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerUsageRoutes(app, auth, pool);
   registerCardRoutes(app, auth);
   registerA2ARoutes(app);
-  registerScheduleRoutes(app, auth);
+  registerScheduleRoutes(app, auth, pool);
   registerModelRoutes(app, auth, { store: modelConfig, getProvider: getSecretProvider, storageBackend, pool });
 
   registerGraphRoutes(app, pool, { resolveActor: resolveGraphActor });
@@ -265,6 +267,8 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerRecordingRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerConnectionRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerShadowRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerApprovalRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerReflectionRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {

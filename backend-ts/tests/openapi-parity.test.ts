@@ -31,7 +31,7 @@ describe('OpenAPI generation and Python snapshot parity', () => {
       expect(response.headers['content-type']).toContain('application/json');
       const doc = response.json() as { openapi: string; paths: Record<string, Record<string, unknown>> };
       expect(doc.openapi).toBe('3.1.0');
-      expect(Object.keys(doc.paths)).toHaveLength(113);
+      expect(Object.keys(doc.paths)).toHaveLength(130);
       expect(doc.paths['/api/users/{username}']?.patch).toMatchObject({
         operationId: 'patch_api_users_username',
       });
@@ -55,10 +55,10 @@ describe('OpenAPI generation and Python snapshot parity', () => {
     try {
       const parity = compareRouteParity(built.openapi.routes, snapshot);
       expect(parity.pythonTotal).toBe(219);
-      expect(parity.tsTotal).toBe(144);
-      expect(parity.implemented).toBe(144);
+      expect(parity.tsTotal).toBe(161);
+      expect(parity.implemented).toBe(161);
       expect(parity.unknown).toEqual([]);
-      expect(parity.missing).toHaveLength(75);
+      expect(parity.missing).toHaveLength(58);
       expect(parity.tsRoutes).toContain('PATCH /api/users/{username}');
       expect(parity.tsRoutes).toContain('GET /api/audit/events');
       expect(parity.tsRoutes).toContain('GET /api/audit/export');
