@@ -34,6 +34,7 @@ import { registerModelHubSsoRoutes } from './iam/model_hub_sso.js';
 import { registerDemoRoutes } from './demo/routes.js';
 import { registerRuntimeRoutes } from './runtime/routes.js';
 import { registerUserTemplateRoutes } from './templates/user_routes.js';
+import { registerRecordingRoutes } from './recordings/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -259,6 +260,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerDemoRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerRuntimeRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerUserTemplateRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerRecordingRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {
