@@ -36,6 +36,7 @@ import { registerRuntimeRoutes } from './runtime/routes.js';
 import { registerUserTemplateRoutes } from './templates/user_routes.js';
 import { registerRecordingRoutes } from './recordings/routes.js';
 import { registerConnectionRoutes } from './connections/routes.js';
+import { registerShadowRoutes } from './shadow/routes.js';
 import { InMemoryModelConfigStore, PgModelConfigStore, type ModelConfigStore } from './llm/model_config.js';
 import { buildSecretProviderFromEnv, type SecretProvider } from './security/secrets.js';
 
@@ -263,6 +264,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerUserTemplateRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerRecordingRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerConnectionRoutes(app, pool, { resolveActor: resolveCapabilityActor });
+  registerShadowRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
 
   app.get('/api/graphs', async (request) => {
