@@ -6,6 +6,8 @@ import type { Pool } from 'pg';
 import { ApiError } from '../errors.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import type { Capability } from '../templates/routes.js';
+import { executeGraph, evaluateExpression, parseGraphDefinition } from '../graph/runtime.js';
+import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -257,7 +259,28 @@ export function registerDemoRoutes(app: FastifyInstance, pool: Pool, deps: Actor
     if (!isRecord(body) || typeof body.prompt !== 'string') {
       throw new ApiError(422, [{ loc: ['body', 'prompt'], msg: 'Field required' }]);
     }
-    throw new ApiError(422, '自然语言生成图失败：模型网关尚未迁移');
+    if (body.prompt.length > 4000) throw new ApiError(422, 'prompt 长度不能超过 4000');
+    const config = resolveLlmConfig();
+    try {
+      const content = await chatCompletion([
+        { role: 'system', content: '你是 Atlas 工作流生成器。根据需求输出合法 JSON 图定义：{"version":1,"variables":[{"name":"...","value":...}],"nodes":[{"id":"trigger-1","type":"trigger","name":"...","config":{}}],"edges":[{"id":"e1","source":"...","target":"..."}]}。可用节点类型：trigger、ai_decision、condition、tool_call、human_approval、wait、subgraph、intent_recognition、info_extraction、content_generation。只输出 JSON。' },
+        { role: 'user', content: body.prompt },
+      ], { jsonMode: true });
+      const parsedRaw = extractJson(content);
+      const raw = isRecord(parsedRaw) && isRecord(parsedRaw.graph) ? parsedRaw.graph : parsedRaw;
+      if (!isRecord(raw)) throw new LlmError('生成结果不是图对象');
+      const graph = { version: 1, variables: Array.isArray(raw.variables) ? raw.variables : [], nodes: Array.isArray(raw.nodes) ? raw.nodes : [], edges: Array.isArray(raw.edges) ? raw.edges : [] };
+      let compile: Record<string, unknown>;
+      try {
+        parseGraphDefinition(graph as never);
+        const errors: string[] = [];
+        if (!graph.nodes.some((n) => isRecord(n) && n.type === 'trigger')) errors.push('图缺少 trigger 节点');
+        compile = { ok: errors.length === 0, errors };
+      } catch (error) { compile = { ok: false, errors: [error instanceof Error ? error.message : String(error)] }; }
+      return { graph, paramWarnings: [], skills: [], compile, generation: { model: config?.model ?? '', source: 'llm' } };
+    } catch (error) {
+      throw new ApiError(422, `自然语言生成图失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   });
 
   app.post('/api/evaluations', { schema: { operationId: 'run_evaluation' } }, async (request) => {
@@ -295,8 +318,76 @@ export function registerDemoRoutes(app: FastifyInstance, pool: Pool, deps: Actor
       const version = await pool.query('SELECT 1 FROM graph_versions WHERE tenant_id=$1 AND graph_id=$2 LIMIT 1', [tenant, body.graph_id]);
       if (version.rowCount === 0) throw new ApiError(404, `Graph 不存在：${body.graph_id}`);
     }
-    // 离线批评估需要完整图运行时 run_graph + 决策客户端；TS 侧执行器尚未迁移，显式失败不伪造结果。
-    throw new ApiError(501, '评估执行器尚未迁移（依赖图运行时 run_graph 与决策客户端）');
+    const draftRow = await pool.query('SELECT definition FROM graphs WHERE tenant_id=$1 AND id=$2', [tenant, body.graph_id]);
+    const versionRow = draftRow.rowCount === 0
+      ? await pool.query('SELECT definition FROM graph_versions WHERE tenant_id=$1 AND graph_id=$2 ORDER BY release_version DESC LIMIT 1', [tenant, body.graph_id])
+      : draftRow;
+    const rawDef = versionRow.rows[0]?.definition;
+    const definition = typeof rawDef === 'string' ? JSON.parse(rawDef) : rawDef;
+    let parsedGraph;
+    try { parsedGraph = parseGraphDefinition(definition as never); } catch (error) { throw new ApiError(422, `图定义无效：${error instanceof Error ? error.message : String(error)}`); }
+    // 评估语义＝遍历全图：tool_call 失败不截断（与 Python runner 一致，只在内存副本上生效）
+    for (const node of parsedGraph.nodes) if (node.type === 'tool_call') node.retry.onError = 'continue';
+    const metricList = metrics as string[];
+    const caseResults: Array<Record<string, unknown>> = [];
+    for (let idx = 0; idx < cases.length; idx += 1) {
+      const item = cases[idx] as Record<string, unknown>;
+      const name = typeof item.name === 'string' && item.name ? item.name : `case-${idx + 1}`;
+      const caseInputs = isRecord(item.inputs) ? { ...item.inputs } : {};
+      const actions: string[] = []; let steps = 0;
+      // 离线确定性：预置全部 human_approval approved、wait event 空 payload，case 自带值优先
+      const approvals: Record<string, string> = {}; const waitEvents: Record<string, unknown> = {};
+      for (const node of parsedGraph.nodes) {
+        if (node.type === 'human_approval') approvals[node.id] = 'approved';
+        if (node.type === 'wait') waitEvents[node.id] = {};
+      }
+      caseInputs.approvals = isRecord(caseInputs.approvals) ? { ...approvals, ...caseInputs.approvals } : approvals;
+      caseInputs.waitEvents = isRecord(caseInputs.waitEvents) ? { ...waitEvents, ...caseInputs.waitEvents } : waitEvents;
+      let verifyOk: boolean | null = null; let verifyError: string | null = null; let runError: string | null = null;
+      let res: Awaited<ReturnType<typeof executeGraph>> | null = null;
+      try {
+        res = await executeGraph(parsedGraph, {
+          inputs: caseInputs,
+          event: isRecord(caseInputs.event) ? caseInputs.event as Record<string, unknown> : {},
+          emit: (evt) => {
+            if (evt.type === 'node_start') { steps += 1; }
+            if (evt.type === 'node_end' && evt.node_type === 'human_approval') actions.push('request_human_approval');
+            if (evt.type === 'node_end' && evt.node_type === 'ai_decision') {
+              const decision = isRecord(evt.output) && isRecord(evt.output.decision) ? evt.output.decision : null;
+              if (decision && typeof decision.action === 'string') actions.push(decision.action);
+            }
+          },
+        });
+      } catch (error) { runError = error instanceof Error ? error.message : String(error); }
+      const expected = isRecord(item.expected) ? item.expected : {};
+      if (res && runError === null && typeof expected.verify === 'string' && expected.verify) {
+        try {
+          const context = { outputs: res.outputs, ...(isRecord(item.inputs) ? item.inputs : {}) };
+          verifyOk = Boolean(evaluateExpression(expected.verify, context));
+        } catch (error) { verifyOk = false; verifyError = error instanceof Error ? error.message : String(error); }
+      }
+      let decisionMatched: boolean | null = null;
+      if (typeof expected.action === 'string' && expected.action) {
+        decisionMatched = runError === null && actions.includes(expected.action);
+      }
+      const passed = runError === null && res !== null && res.status === 'completed' && (verifyOk === null ? true : verifyOk) && (decisionMatched === null ? true : decisionMatched);
+      caseResults.push({ name, passed, decision_matched: decisionMatched, steps, error: runError ?? verifyError ?? (res && res.status !== 'completed' ? res.error : null) });
+    }
+    const n = caseResults.length || 1;
+    const success = caseResults.filter((c) => c.passed === true).length;
+    const decisionCases = caseResults.filter((c) => c.decision_matched !== null);
+    const summary: Record<string, unknown> = {
+      task_success_rate: success / n,
+      average_steps: caseResults.reduce((sum, c) => sum + Number(c.steps ?? 0), 0) / n,
+      decision_accuracy: decisionCases.length ? decisionCases.filter((c) => c.decision_matched === true).length / decisionCases.length : null,
+    };
+    if (!metricList.includes('decision_accuracy')) summary.decision_accuracy = null;
+    const id = `eval-${randomUUID()}`; const createdAt = new Date().toISOString();
+    try {
+      await pool.query(`INSERT INTO evaluations (tenant_id, id, task_id, graph_id, summary, cases, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)`,
+        [tenant, id, taskId, String(body.graph_id), JSON.stringify(summary), JSON.stringify(caseResults), createdAt]);
+    } catch { /* 观测表缺失不影响结果 */ }
+    return { id, task_id: taskId, graph_id: String(body.graph_id), summary, cases: caseResults, created_at: createdAt };
   });
 
   app.get('/api/evaluations', { schema: { operationId: 'list_evaluations' } }, async (request) => {

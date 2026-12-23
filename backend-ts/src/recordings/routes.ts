@@ -4,6 +4,8 @@ import type { Pool } from 'pg';
 import { ApiError } from '../errors.js';
 import { PgGraphStore } from '../graph/store.js';
 import { renderGuide } from './guide.js';
+import { applyPromotion, buildReplayPresets, planPromotion, promoteCompile } from './promote.js';
+import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
 import type { Capability } from '../templates/routes.js';
 
 interface ActorDeps {
@@ -153,20 +155,69 @@ export function registerRecordingRoutes(app: FastifyInstance, pool: Pool, deps: 
   app.post('/api/recordings/:case_id/promote/plan', { schema: { operationId: 'recording_promote_plan' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, 'operate');
     const { case_id: caseId } = request.params as { case_id: string };
-    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
-    throw new ApiError(501, '试教成图的图编译校验尚未迁移（依赖图编译器 compile_graph）');
+    const row = await findCaseRow(tenant, caseId);
+    if (!row) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    return planPromotion(toCase(row));
   });
   app.post('/api/recordings/:case_id/promote', { schema: { operationId: 'recording_promote' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, 'operate');
     const { case_id: caseId } = request.params as { case_id: string };
-    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
-    throw new ApiError(501, '试教成图的图编译校验尚未迁移（依赖图编译器 compile_graph）');
+    const row = await findCaseRow(tenant, caseId);
+    if (!row) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    const body = isRecord(request.body) ? request.body : {};
+    if (body.accept !== undefined && !Array.isArray(body.accept)) throw new ApiError(422, 'accept 必须是字符串数组');
+    const accept = (Array.isArray(body.accept) ? body.accept : []).map(String);
+    const caseData = toCase(row);
+    const result = applyPromotion(caseData, accept, body.pruneToPath === true);
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name : `${String(caseData.name)}（来自用例 ${String(caseData.id)}）`;
+    const compile = promoteCompile(result.graph);
+    return { graph: compile.ok ? result.graph : null, name, applied: result.applied, compile };
   });
   app.post('/api/recordings/:case_id/replay', { schema: { operationId: 'recording_replay' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, 'operate');
     const { case_id: caseId } = request.params as { case_id: string };
-    if (!(await findCaseRow(tenant, caseId))) throw new ApiError(404, `录制用例不存在：${caseId}`);
-    throw new ApiError(501, '录制回放执行器尚未迁移（依赖图运行时 run_graph 与工具桩）');
+    const row = await findCaseRow(tenant, caseId);
+    if (!row) throw new ApiError(404, `录制用例不存在：${caseId}`);
+    const caseData = toCase(row);
+    const body = isRecord(request.body) ? request.body : {};
+    const baselineSteps = (Array.isArray(caseData.steps) ? caseData.steps : []) as Array<Record<string, unknown>>;
+    try {
+      const graphRaw = isRecord(caseData.graph) ? caseData.graph : {};
+      const parsed = parseGraphDefinition(graphRaw as never);
+      const baseInputs = isRecord(caseData.inputs) ? caseData.inputs : {};
+      const override = isRecord(body.inputs_override) ? body.inputs_override : {};
+      const inputs: Record<string, unknown> = { ...baseInputs, ...override };
+      const presets = buildReplayPresets(parsed, baselineSteps);
+      inputs.approvals = { ...presets.approvals, ...(isRecord(inputs.approvals) ? inputs.approvals : {}) };
+      inputs.waitEvents = { ...presets.waitEvents, ...(isRecord(inputs.waitEvents) ? inputs.waitEvents : {}) };
+      const subgraphs = isRecord(caseData.subgraphs) ? caseData.subgraphs : {};
+      const resolveGraph = async (ref: string) => {
+        const raw = subgraphs[ref] ?? subgraphs[ref.split('@')[0] ?? ''];
+        if (isRecord(raw)) return parseGraphDefinition(raw as never);
+        const [id, ver] = ref.split('@');
+        if (!id) return null;
+        const found = await graphStore.get(id, tenant, ver ? Number.parseInt(ver, 10) : null);
+        return found ? parseGraphDefinition(found as never) : null;
+      };
+      const res = await executeGraph(parsed, { inputs, event: isRecord(inputs.event) ? inputs.event as Record<string, unknown> : {}, resolveGraph });
+      const steps = baselineSteps.map((step) => {
+        const nodeId = String(step.node_id ?? '');
+        const actual = (res.outputs as Record<string, unknown>)[nodeId];
+        const match = JSON.stringify(actual) === JSON.stringify(step.output);
+        return { node_id: nodeId, match, note: match ? '与录制产出逐字段一致' : (actual === undefined ? '回放未执行到该节点' : '节点产出与录制不一致') };
+      });
+      const baselineStatus = String(caseData.status ?? '');
+      return {
+        matches: steps.length > 0 && steps.every((s) => s.match) && res.status === 'completed' && (baselineStatus === 'completed' || baselineStatus === ''),
+        baseline_status: baselineStatus, replay_status: res.status, steps,
+        mocked_tools: [], mocked_conditions: [],
+      };
+    } catch {
+      return {
+        matches: false, baseline_status: String(caseData.status ?? ''), replay_status: 'failed', mocked_tools: [], mocked_conditions: [],
+        steps: baselineSteps.map((step) => ({ node_id: String(step.node_id ?? ''), match: false, note: '回放执行异常，未取得该节点产出' })),
+      };
+    }
   });
 
   app.get('/api/recordings/:case_id/guide', { schema: { operationId: 'recording_guide' } }, async (request) => {

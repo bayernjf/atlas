@@ -4,6 +4,9 @@ import { ApiError } from '../errors.js';
 import { PgGraphStore } from './store.js';
 import { diffGraph, diffSummary } from './diff.js';
 import { subgraphUpgradePlan, splitGraphRef } from './upgrades.js';
+import { executeGraph, parseGraphDefinition, type RuntimeGraph } from './runtime.js';
+import { buildReplayPresets } from '../recordings/promote.js';
+import { randomInt, randomUUID } from 'node:crypto';
 import {
   getReleaseReport, listAllReleaseReports, listGraphReleaseReports, reportToCsv,
 } from '../reports/release_reports.js';
@@ -193,12 +196,68 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
       terminals: nodes.map((n) => n.id).filter((id) => !outgoing.has(id)) };
   });
 
+  const runReleaseGate = async (tenant: string, graphId: string, trigger: string): Promise<Record<string, unknown> | null> => {
+    const draft = await store.get(graphId, tenant);
+    if (draft === null) {
+      if (trigger === 'publish-gate') return null;
+      throw new ApiError(404, `Graph 不存在或无待发布草稿：${graphId}`);
+    }
+    const cases = await pool.query(
+      `SELECT id, graph, inputs, steps, status, subgraphs FROM recordings WHERE tenant_id=$1 AND graph_id=$2 ORDER BY created_at`, [tenant, graphId]);
+    const caseResults: Array<Record<string, unknown>> = [];
+    let failed = 0; let passed = 0; let skipped = 0;
+    for (const row of cases.rows as Array<Record<string, unknown>>) {
+      const steps = Array.isArray(row.steps) ? row.steps as Array<Record<string, unknown>> : [];
+      if (steps.length === 0) { skipped += 1; continue; }
+      let ok = false; let note = '';
+      try {
+        const rawGraph = typeof row.graph === 'string' ? JSON.parse(row.graph) : row.graph;
+        const parsed = parseGraphDefinition((rawGraph && typeof rawGraph === 'object' ? rawGraph : draft) as never);
+        const rawInputs = typeof row.inputs === 'string' ? JSON.parse(row.inputs) : row.inputs;
+        const inputs: Record<string, unknown> = rawInputs && typeof rawInputs === 'object' && !Array.isArray(rawInputs)
+          ? { ...(rawInputs as Record<string, unknown>) } : {};
+        const presets = buildReplayPresets(parsed, steps);
+        inputs.approvals = { ...presets.approvals, ...(inputs.approvals && typeof inputs.approvals === 'object' ? inputs.approvals as Record<string, unknown> : {}) };
+        inputs.waitEvents = { ...presets.waitEvents, ...(inputs.waitEvents && typeof inputs.waitEvents === 'object' ? inputs.waitEvents as Record<string, unknown> : {}) };
+        const rawSubs = typeof row.subgraphs === 'string' ? JSON.parse(row.subgraphs) : row.subgraphs;
+        const subs = rawSubs && typeof rawSubs === 'object' ? rawSubs as Record<string, unknown> : {};
+        const resolveGraph = async (ref: string): Promise<RuntimeGraph | null> => {
+          const sub = subs[ref] ?? subs[ref.split('@')[0] ?? ''];
+          if (!sub || typeof sub !== 'object') return null;
+          return parseGraphDefinition(sub as never);
+        };
+        const res = await executeGraph(parsed, { inputs, event: inputs.event && typeof inputs.event === 'object' ? inputs.event as Record<string, unknown> : {}, resolveGraph });
+        ok = res.status === 'completed' && steps.every((step) => {
+          const nodeId = String(step.node_id ?? '');
+          return JSON.stringify(res.outputs[nodeId]) === JSON.stringify(step.output);
+        });
+        if (!ok) note = res.status === 'completed' ? '节点产出与录制不一致' : `回放未完成：${res.error ?? res.status}`;
+      } catch (error) { note = `回放异常：${error instanceof Error ? error.message : String(error)}`; ok = false; }
+      if (ok) passed += 1; else failed += 1;
+      caseResults.push({ caseId: row.id, status: ok ? 'passed' : 'failed', note });
+    }
+    const report = {
+      id: `rr-${randomUUID()}`, graph_id: graphId, trigger, blocked: failed > 0,
+      summary: { total: cases.rows.length, passed, failed, skipped }, cases: caseResults,
+      created_at: new Date().toISOString(),
+    };
+    try {
+      await pool.query(`INSERT INTO release_reports (id, tenant_id, graph_id, trigger, report, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6)`,
+        [report.id, tenant, graphId, trigger, JSON.stringify(report), report.created_at]);
+    } catch { /* 可选持久化 */ }
+    return report;
+  };
+
   app.post('/api/graphs/:graph_id/publish', { schema: { operationId: 'publish_graph' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, true);
     const { graph_id: graphId } = request.params as { graph_id: string };
     const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body)) ? request.body as Record<string, unknown> : {};
     if (body.gate === true) {
-      throw new ApiError(501, '发布前批量回放门禁尚未迁移（依赖图运行时回放用例）');
+      const report = await runReleaseGate(tenant, graphId, 'publish-gate');
+      if (report === null) throw new ApiError(404, `Graph 不存在：${graphId}`);
+      if (report.blocked === true) {
+        throw new ApiError(409, { message: '发布门禁未通过，已拦截发布（存在不匹配用例）', report });
+      }
     }
     const pin = async (id: string, visiting: Set<string>): Promise<number> => {
       const draft = await store.get(id, tenant);
@@ -249,19 +308,166 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
     return { id: graphId, releaseVersion };
   });
 
-  const executionNotMigrated = async (request: FastifyRequest,): Promise<never> => {
+  const loadGraphForRun = async (graphId: string, tenant: string, version: number | null) => {
+    const raw = await store.get(graphId, tenant, version);
+    if (raw !== null) return raw;
+    // 指定版本不存在时回退到已发布版本；未指定版本时先草稿再最新发布版
+    if (version === null) {
+      const versions = await store.listVersions(graphId, tenant);
+      if (versions.length > 0) {
+        const latest = versions[versions.length - 1]!;
+        const published = await store.get(graphId, tenant, latest);
+        if (published !== null) return published;
+      }
+    }
+    const versions = await store.listVersions(graphId, tenant);
+    if (raw === null && versions.length === 0) throw new ApiError(404, `Graph 不存在：${graphId}`);
+    throw new ApiError(404, `Graph 版本不存在：${graphId}@${version}`);
+  };
+
+  const runner = async (request: FastifyRequest, options: { shadow: boolean; stream: boolean }) => {
     const { tenant } = await deps.resolveActor(request, true);
     const { graph_id: graphId } = request.params as { graph_id: string };
-    const draft = await store.get(graphId, tenant);
-    const versions = await store.listVersions(graphId, tenant);
-    if (draft === null && versions.length === 0) throw new ApiError(404, `Graph 不存在：${graphId}`);
-    throw new ApiError(501, '图运行时执行器尚未迁移（run_graph / 回放 / SSE 执行链）');
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>;
+    if (body.debug !== undefined && body.debug !== null && !options.stream) {
+      throw new ApiError(422, '单步调试仅支持流式运行 /run/stream');
+    }
+    const versionRaw = body.releaseVersion ?? (body.event as Record<string, unknown> | undefined)?.releaseVersion;
+    let version: number | null = null;
+    if (versionRaw !== undefined && versionRaw !== null) {
+      const n = Number(versionRaw);
+      if (!Number.isInteger(n) || n < 1) throw new ApiError(422, 'releaseVersion 必须为正整数');
+      version = n;
+    }
+    const rawGraph = await loadGraphForRun(graphId, tenant, version);
+    let parsed: RuntimeGraph;
+    try {
+      parsed = parseGraphDefinition(rawGraph as never);
+    } catch (error) {
+      throw new ApiError(422, `图定义无效：${error instanceof Error ? error.message : String(error)}`);
+    }
+    const inputs = body.inputs && typeof body.inputs === 'object' && !Array.isArray(body.inputs)
+      ? body.inputs as Record<string, unknown> : {};
+    const event = body.event && typeof body.event === 'object' && !Array.isArray(body.event)
+      ? body.event as Record<string, unknown> : {};
+    const runId = `run-${randomUUID()}`;
+    const startedAt = new Date().toISOString();
+    const resolveGraph = async (ref: string): Promise<RuntimeGraph | null> => {
+      const [refId, refVersion] = splitGraphRef(ref);
+      if (refId === null) return null;
+      const v = refVersion !== null && refVersion !== undefined ? Number(refVersion) : null;
+      const subRaw = await store.get(refId, tenant, v);
+      if (subRaw === null) return null;
+      return parseGraphDefinition(subRaw as never);
+    };
+    const emit = async (evt: Record<string, unknown>) => {
+      if (!options.stream) return;
+      const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
+      stream.write(`data: ${JSON.stringify(evt)}\n\n`);
+    };
+    const result = await executeGraph(parsed, {
+      inputs, event, shadow: options.shadow, resolveGraph,
+      emit: (evt) => { void emit(evt); },
+    });
+    const rngSeed = randomInt(1, 2147483647);
+    if (!options.shadow) {
+      try {
+        await pool.query(
+          `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb)`,
+          [runId, tenant, graphId, result.status, startedAt, result.status === 'suspended' ? new Date().toISOString() : null,
+            result.status === 'suspended' ? null : new Date().toISOString(), result.error,
+            result.suspended?.kind ?? null, result.suspended?.nodeId ?? null, null, result.suspended?.resumeToken ?? null,
+            JSON.stringify(result.outputs), JSON.stringify(result.trace)],
+        );
+      } catch { /* runs 表缺失时仍返回执行结果 */ }
+      if (result.status === 'completed') {
+        try {
+          await pool.query(
+            `INSERT INTO monitoring_runs (tenant_id, id, graph_id, status, created_at) VALUES ($1,$2,$3,$4,$5)
+             ON CONFLICT DO NOTHING`,
+            [tenant, runId, graphId, result.status, startedAt],
+          );
+        } catch { /* 可选观测表 */ }
+      }
+    }
+    if (!options.shadow && result.status === 'suspended' && result.suspended) {
+      try {
+        await pool.query(
+          `INSERT INTO interruptions (resume_token, tenant_id, run_id, node_id, kind, payload, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)`,
+          [result.suspended.resumeToken, tenant, runId, result.suspended.nodeId, result.suspended.kind,
+            JSON.stringify({ graphId, graphVersion: version, inputs, event, shadow: false }), new Date().toISOString()],
+        );
+      } catch { /* 中断帧写入失败不吞掉挂起结果 */ }
+    }
+    const response = {
+      id: options.shadow ? runId : graphId, run_id: runId, status: result.status,
+      outputs: result.outputs, trace: result.trace, rng_seed: result.status === 'completed' ? rngSeed : null,
+      error: result.error,
+    };
+    if (options.stream) {
+      const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
+      stream.write(`data: ${JSON.stringify({ type: 'run_end', ...response })}\n\n`);
+      stream.end();
+      return { streamed: true };
+    }
+    return response;
   };
-  app.post('/api/graphs/:graph_id/run', { schema: { operationId: 'run_saved_graph' } }, executionNotMigrated);
-  app.post('/api/graphs/:graph_id/run/stream', { schema: { operationId: 'run_saved_graph_stream' } }, executionNotMigrated);
-  app.post('/api/graphs/:graph_id/shadow-runs', { schema: { operationId: 'create_shadow_run' } }, executionNotMigrated);
-  app.post('/api/graphs/:graph_id/shadow-runs/stream', { schema: { operationId: 'create_shadow_run_stream' } }, executionNotMigrated);
-  app.post('/api/graphs/:graph_id/release-gate', { schema: { operationId: 'run_graph_release_gate' } }, executionNotMigrated);
+  app.post('/api/graphs/:graph_id/run', { schema: { operationId: 'run_saved_graph' } }, async (request, reply) => runner(request, { shadow: false, stream: false }) as never);
+  app.post('/api/graphs/:graph_id/run/stream', { schema: { operationId: 'run_saved_graph_stream' } }, async (request, reply) => {
+    reply.header('content-type', 'text/event-stream').header('cache-control', 'no-cache');
+    const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
+    stream.write(': stream-open\n\n');
+    try {
+      await runner(request, { shadow: false, stream: true });
+    } catch (error) {
+      if (error instanceof ApiError) stream.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
+      stream.end();
+    }
+    return reply;
+  });
+  app.post('/api/graphs/:graph_id/shadow-runs', { schema: { operationId: 'create_shadow_run' }, statusCode: 201 } as never, async (request) => {
+    const result = await runner(request, { shadow: true, stream: false }) as Record<string, unknown>;
+    // 影子运行沉淀到 shadow_runs（不写 runs / 告警 / 灰度）
+    const { tenant } = await deps.resolveActor(request, true);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const runId = String(result.run_id);
+    try {
+      const seqRow = await pool.query('SELECT COALESCE(MAX(seq),0)+1 AS s FROM shadow_runs WHERE tenant_id=$1', [tenant]);
+      const outputs = (result.outputs ?? {}) as Record<string, unknown>;
+      const decisions: Array<Record<string, unknown>> = Object.entries(outputs).flatMap(([nodeId, o]) => {
+        const dec = (o as Record<string, unknown> | null)?.decision;
+        return dec ? [{ nodeId, ...(dec as Record<string, unknown>) }] : [];
+      });
+      const auto = decisions.map((d) => d.action as string | undefined).find((a) => a === 'approve_refund' || a === 'request_human_approval') ?? null;
+      const autoAction = auto === 'approve_refund' ? 'refunded' : auto === 'request_human_approval' ? 'human_review' : null;
+      await pool.query(
+        `INSERT INTO shadow_runs (tenant_id, id, seq, graph_id, inputs, status, error, decisions, tool_intents, trace_id, auto_action, comparison, created_at)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,'[]'::jsonb,$9,$10,'{}'::jsonb,$11)`,
+        [tenant, runId, Number(seqRow.rows[0]!.s), graphId, JSON.stringify((request.body as Record<string, unknown> | undefined)?.inputs ?? {}),
+          result.status === 'failed' ? 'error' : result.status, result.error, JSON.stringify(decisions), `trace-${runId}`, autoAction, new Date().toISOString()],
+      );
+    } catch { /* 观测表缺失不影响结果 */ }
+    return result;
+  });
+  app.post('/api/graphs/:graph_id/shadow-runs/stream', { schema: { operationId: 'create_shadow_run_stream' } }, async (request, reply) => {
+    reply.header('content-type', 'text/event-stream').header('cache-control', 'no-cache');
+    const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
+    stream.write(': stream-open\n\n');
+    try { await runner(request, { shadow: true, stream: true }); } catch (error) {
+      if (error instanceof ApiError) stream.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
+      stream.end();
+    }
+    return reply;
+  });
+  app.post('/api/graphs/:graph_id/release-gate', { schema: { operationId: 'run_graph_release_gate' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, true);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const report = await runReleaseGate(tenant, graphId, 'manual');
+    if (report === null) throw new ApiError(404, `Graph 不存在或无待发布草稿：${graphId}`);
+    return report;
+  });
 
   app.get('/api/graphs/:graph_id/release-reports', { schema: { operationId: 'list_graph_release_reports' } }, async (request) => {
     const { tenant } = await deps.resolveActor(request, false);

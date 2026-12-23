@@ -67,6 +67,29 @@ describe('Graph draft/publish/compile routes (real PG16)', () => {
     expect(after.json().nodes[1].config.graphId).toBe('g-child@2');
 
     const run = await built.app.inject({ method: 'POST', url: '/api/graphs/g-parent/run', headers, payload: {} });
-    expect(run.statusCode).toBe(501);
+    expect(run.statusCode).toBe(200);
+    expect(run.json().status).toBe('failed');
+  });
+
+  it('executes a refund graph end-to-end through POST /run', async () => {
+    const flow = { version: 1, variables: [{ name: 'approval_limit', value: '500' }], nodes: [
+      { id: 'trigger-1', type: 'trigger', name: '触发', config: {} },
+      { id: 'ai-1', type: 'ai_decision', name: '决策', config: { promptTemplate: '{{trigger-1.context.payload.reason}}' } },
+      { id: 'cond-1', type: 'condition', name: '分支', config: { branches: [{ label: 'auto', expression: '{{ai-1.decision.action}} == "approve_refund"', target: 'tool-1' }], defaultTarget: 'human-1' } },
+      { id: 'tool-1', type: 'tool_call', name: '退款', config: { tool: 'shop/process_refund', params: '{"order_id":"{{trigger-1.context.payload.order_id}}"}' } },
+      { id: 'human-1', type: 'human_approval', name: '人工', config: {} },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'ai-1' },
+      { id: 'e2', source: 'ai-1', target: 'cond-1' },
+      { id: 'e3', source: 'cond-1', target: 'human-1' },
+    ] };
+    await pool.query(`INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at) VALUES ('g-flow','t1',$1::jsonb,5,now()::text)`, [JSON.stringify(flow)]);
+    const run = await built.app.inject({ method: 'POST', url: '/api/graphs/g-flow/run', headers,
+      payload: { event: { payload: { order_id: 'o-1', reason: '破损', amount: 199 } } } });
+    expect(run.statusCode).toBe(200);
+    expect(run.json().status).toBe('completed');
+    expect(run.json().outputs['tool-1'].result.status).toBe('SUCCESS');
+    const listed = await built.app.inject({ method: 'GET', url: '/api/runs', headers });
+    expect(listed.json().items.some((item: { graphId: string }) => item.graphId === 'g-flow')).toBe(true);
   });
 });

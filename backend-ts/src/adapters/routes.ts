@@ -4,6 +4,8 @@ import type { Pool } from 'pg';
 import { ApiError } from '../errors.js';
 import { EgressDenied, localFixturePermit, validateEgressUrlAsync } from '../security/egress.js';
 import type { Capability } from '../templates/routes.js';
+import { chatCompletion, extractJson, LlmError } from '../llm/gateway.js';
+import { randomUUID } from 'node:crypto';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -137,13 +139,33 @@ export function registerAdapterRoutes(app: FastifyInstance, pool: Pool, deps: Ac
   };
 
   app.post('/api/adapter-drafts', async (request) => {
-    await deps.resolveActor(request, 'operate');
+    const { tenant, actor } = await deps.resolveActor(request, 'operate');
     const body = request.body;
     if (!isRecord(body) || typeof body.prompt !== 'string' || body.prompt.length < 1) {
       throw new ApiError(422, [{ loc: ['body', 'prompt'], msg: 'String should have at least 1 character' }]);
     }
-    // 生成草稿依赖 LLM 结构化输出单点；TS 模型网关尚未迁移，显式 422 不静默降级。
-    throw new ApiError(422, '生成适配器草稿时 LLM 调用失败：模型网关尚未迁移');
+    let definition: Record<string, unknown>;
+    try {
+      const content = await chatCompletion([
+        { role: 'system', content: '你是 Atlas HTTP 适配器生成器。根据描述输出 JSON 定义：{"name":"...","description":"...","base_url":"https://...","auth_type":"none|header|query","permission":"read|write|delete|financial","capabilities":[{"name":"...","description":"...","method":"GET|POST|PUT|PATCH|DELETE","path":"/...","permission":"read|write","is_idempotent":false,"input_schema":{"type":"object","properties":{}},"output_schema":{"type":"object","properties":{}}}]}。只输出 JSON。' },
+        { role: 'user', content: body.prompt as string },
+      ], { jsonMode: true });
+      const parsed = extractJson(content);
+      definition = validateDefinition(parsed);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ApiError(422, `生成适配器草稿时 LLM 调用失败：${detail}`);
+    }
+    const draftId = `ad-${randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO adapter_drafts (tenant_id, draft_id, name, definition, decision_status, reachability, created_at, decided_at, updated_at)
+       VALUES ($1,$2,$3,$4::jsonb,NULL,NULL,$5,NULL,$5)`,
+      [tenant, draftId, String(definition.name), JSON.stringify(definition), now],
+    );
+    await pool.query(`INSERT INTO audit_logs (tenant_id, actor, action, status_code, path, ip) VALUES ($1,$2,'adapter_draft.create',200,'/api/adapter-drafts','')`,
+      [tenant, actor]).catch(() => undefined);
+    return rowView((await getDraft(tenant, draftId))!);
   });
 
   app.post('/api/adapter-drafts/:draft_id/dry-run', async (request) => {

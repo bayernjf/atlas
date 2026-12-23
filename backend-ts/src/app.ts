@@ -21,6 +21,7 @@ import { registerFeedbackRoutes } from './feedback/routes.js';
 import { registerUsageRoutes } from './usage/routes.js';
 import { registerCardRoutes } from './cards/routes.js';
 import { registerA2ARoutes } from './a2a/routes.js';
+import { registerA2ATasksRoute } from './a2a/tasks.js';
 import { registerScheduleRoutes } from './schedules/routes.js';
 import { registerModelRoutes } from './models/routes.js';
 import { registerGraphRoutes } from './graph/routes.js';
@@ -285,10 +286,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   registerExperimentRoutes(app, pool, { resolveActor: resolveCapabilityActor });
   registerAdapterRoutes(app, pool, { resolveActor: resolveCapabilityActor });
 
-  app.post('/api/a2a/tasks', { schema: { operationId: 'a2a_tasks' } }, async (request) => {
-    await resolveCapabilityActor(request, 'operate');
-    throw new ApiError(501, 'A2A 任务执行依赖图运行时 run_graph，尚未迁移');
-  });
+  registerA2ATasksRoute(app, pool);
 
 
   app.get('/api/graphs', async (request) => {

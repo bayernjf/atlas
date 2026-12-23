@@ -3,6 +3,9 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 
 import { ApiError } from '../errors.js';
+import { randomUUID } from 'node:crypto';
+import { PgGraphStore } from '../graph/store.js';
+import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
 import { can } from '../iam/principals.js';
 import type { AuthService } from '../iam/routes.js';
 import {
@@ -140,12 +143,38 @@ export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService, 
     const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body)) ? request.body as Record<string, unknown> : {};
     const sid = typeof body.scheduleId === 'string' ? body.scheduleId : null;
     const record = sid !== null
-      ? await pool.query('SELECT 1 FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND schedule_id=$3', [principal.tenantId, graphId, sid])
-      : await pool.query("SELECT 1 FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND action='run' ORDER BY schedule_id LIMIT 1", [principal.tenantId, graphId]);
+      ? await pool.query('SELECT * FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND schedule_id=$3', [principal.tenantId, graphId, sid])
+      : await pool.query("SELECT * FROM schedules WHERE tenant_id=$1 AND graph_id=$2 AND action='run' ORDER BY schedule_id LIMIT 1", [principal.tenantId, graphId]);
     if (record.rowCount === 0) {
       throw new ApiError(404, sid !== null ? `调度不存在：graph=${graphId} schedule=${sid}` : `该图没有可立即运行的调度：${graphId}`);
     }
-    throw new ApiError(501, '调度立即执行依赖图运行时 run_graph，尚未迁移');
+    const rec = record.rows[0] as Record<string, unknown>;
+    const busy = await pool.query("SELECT 1 FROM runs WHERE tenant_id=$1 AND graph_id=$2 AND status IN ('running','suspended') LIMIT 1", [principal.tenantId, graphId]);
+    if (busy.rowCount && busy.rowCount > 0) {
+      throw new ApiError(409, `图 ${graphId} 仍有运行在执行中（running/suspended），本次立即运行已跳过`);
+    }
+    if (rec.action === 'reflect') {
+      return { candidateId: null, graphId, baseVersion: Number(rec.version ?? 0), status: 'skipped' };
+    }
+    const version = Number(rec.version);
+    const graphStore = new PgGraphStore(pool);
+    const raw = await graphStore.get(graphId, principal.tenantId, version);
+    if (raw === null) throw new ApiError(404, `Graph 版本不存在：${graphId}@${version}`);
+    const parsed = parseGraphDefinition(raw as never);
+    const runId = `run-${randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const res = await executeGraph(parsed, { event: { source: 'schedule-run-now', slot: nowIso, cron: String(rec.cron ?? '') } });
+    try {
+      await pool.query(
+        `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb)`,
+        [runId, principal.tenantId, graphId, res.status, nowIso, res.status === 'suspended' ? nowIso : null,
+          res.status === 'suspended' ? null : new Date().toISOString(), res.error, res.suspended?.kind ?? null,
+          res.suspended?.nodeId ?? null, null, res.suspended?.resumeToken ?? null, JSON.stringify(res.outputs), JSON.stringify(res.trace)],
+      );
+      await pool.query('UPDATE schedules SET last_fired_at = now() WHERE tenant_id=$1 AND graph_id=$2 AND schedule_id=$3', [principal.tenantId, graphId, String(rec.schedule_id)]);
+    } catch { /* 记录失败不影响执行结果 */ }
+    return { runId, graphId, version, scheduleId: String(rec.schedule_id), status: res.status };
   });
 
 }
