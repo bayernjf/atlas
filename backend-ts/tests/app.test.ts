@@ -32,6 +32,7 @@ describe('Atlas S0 T0/T1 minimal Fastify service (real PG16)', () => {
     const built = buildApp({
       config: { databaseUrl: url.toString(), apiToken: 'ts-test-token', metricsToken: '' },
       pool,
+      auditAuth: true,
     });
     app = built.app;
     close = async () => {
@@ -180,6 +181,12 @@ describe('Atlas S0 T0/T1 minimal Fastify service (real PG16)', () => {
     expect(audit.rows).toEqual([{
       tenant_id: 't1', actor: 'operator-a', action: 'POST /api/graphs',
       status_code: 201, path: '/api/graphs',
+    }]);
+    const loginAudit = await pool!.query(
+      "SELECT tenant_id, actor, path, status_code FROM audit_events WHERE tenant_id = 't1' AND action = 'POST /api/auth/login' AND actor = 'operator-a'",
+    );
+    expect(loginAudit.rows).toEqual([{
+      tenant_id: 't1', actor: 'operator-a', path: '/api/auth/login', status_code: 200,
     }]);
   });
 });

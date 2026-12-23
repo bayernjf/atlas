@@ -62,6 +62,7 @@ function authError(statusCode: number, code: string, message: string): ApiError 
 }
 
 export interface AuthRouteDeps {
+  auditLogin?: (entry: { tenantId: string; actor: string; ip: string }) => Promise<void>;
   users?: UserStore;
   sessions?: SessionStore;
   throttle?: LoginThrottle;
@@ -115,6 +116,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     const principal = authResult.principal;
     throttle.reset(throttleKey);
     const token = sessions.issue(principal, { now: current, ttlSeconds: sessionTtlSeconds(env) });
+    if (deps.auditLogin) {
+      await deps.auditLogin({ tenantId: principal.tenantId, actor: principal.username, ip }).catch(() => undefined);
+    }
     reply.header('set-cookie', sessionCookie(token, env));
     return { token, principal, mustChangePassword: false };
   });

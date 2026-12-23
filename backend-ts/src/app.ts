@@ -55,6 +55,7 @@ export interface AppOptions {
   config?: AppConfig;
   pool?: Pool;
   logger?: boolean;
+  auditAuth?: boolean;
 }
 
 export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database> } {
@@ -85,7 +86,18 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     });
   });
 
-  const auth = registerAuthRoutes(app);
+  const auditLogin = options.auditAuth
+    ? async (entry: { tenantId: string; actor: string; ip: string }) => {
+        const seqResult = await pool.query<{ seq: string }>("SELECT nextval('storage_id_seq') AS seq");
+        const seq = Number(seqResult.rows[0]?.seq);
+        await pool.query(
+          `INSERT INTO audit_events (tenant_id, id, seq, actor, action, status_code, path, ip, at)
+           VALUES ($1, $2, $3, $4, 'POST /api/auth/login', 200, '/api/auth/login', $5, $6)`,
+          [entry.tenantId, `aud-${seq}`, seq, entry.actor, entry.ip, pythonIsoNow()],
+        );
+      }
+    : undefined;
+  const auth = registerAuthRoutes(app, auditLogin ? { auditLogin } : {});
 
   app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
 
