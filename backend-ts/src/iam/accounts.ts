@@ -1,3 +1,4 @@
+import { readEnvProfile } from '../config.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import { SEED_TENANTS, SEED_USERS, type Principal, type Role, type TenantUser } from './principals.js';
 
@@ -65,7 +66,7 @@ export const CODE_PASSWORD_CHANGE_REQUIRED = 'AUTH_PASSWORD_CHANGE_REQUIRED';
 export const PASSWORD_CHANGE_REQUIRED_MESSAGE = '该账号仍在使用部署时下发的引导口令，请先修改密码后再使用平台';
 
 export function demoSurfaceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.ATLAS_ENV !== 'prod' || env.ATLAS_ENABLE_DEMO_MOCK === '1';
+  return readEnvProfile(env) !== 'prod' || env.ATLAS_ENABLE_DEMO_MOCK === '1';
 }
 
 export class DuplicateUserError extends Error {

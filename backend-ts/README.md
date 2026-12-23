@@ -6,6 +6,7 @@ Node 22 + TypeScript strict workspace for the Atlas backend migration spike.
 npm ci
 npm run typecheck
 npm test
+npm run parity   # route-level diff vs ../tests/api_surface_snapshot.json
 npm start   # listens on PORT (default 8801)
 ```
 

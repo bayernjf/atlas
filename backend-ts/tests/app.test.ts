@@ -50,7 +50,7 @@ describe('Atlas S0 T0/T1 minimal Fastify service (real PG16)', () => {
   it('reports health, readiness, Prometheus metrics, and SQLite dev connectivity', async () => {
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     expect(health.statusCode).toBe(200);
-    expect(health.json()).toEqual({ status: 'ok', demo_surface: false });
+    expect(health.json()).toEqual({ status: 'ok', demo_surface: true });
 
     const ready = await app.inject({ method: 'GET', url: '/api/ready' });
     expect(ready.statusCode).toBe(200);

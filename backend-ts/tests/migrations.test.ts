@@ -19,12 +19,36 @@ function dbDsn(dbName: string): string {
   return url.toString();
 }
 
+function pyDsn(dbName: string): string {
+  const url = new URL(adminDsn);
+  return `postgresql+psycopg://${url.username}:${url.password}@${url.host}/${dbName}`;
+}
+
 function dumpSchema(dbName: string): string {
-  const out = execFileSync(
-    'docker',
-    ['exec', 'infra-postgres-1', 'pg_dump', '-U', 'loom', '-d', dbName, '--schema-only', '--no-owner', '--no-privileges'],
-    { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
-  );
+  let out: string;
+  const container = process.env.ATLAS_TEST_DOCKER_CONTAINER;
+  if (container) {
+    out = execFileSync(
+      'docker',
+      ['exec', container, 'pg_dump', '-U', 'loom', '-d', dbName, '--schema-only', '--no-owner', '--no-privileges'],
+      { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
+    );
+  } else {
+    try {
+      out = execFileSync(
+        'pg_dump',
+        ['--schema-only', '--no-owner', '--no-privileges', dbDsn(dbName)],
+        { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      out = execFileSync(
+        'docker',
+        ['exec', 'infra-postgres-1', 'pg_dump', '-U', 'loom', '-d', dbName, '--schema-only', '--no-owner', '--no-privileges'],
+        { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
+      );
+    }
+  }
   return out
     .split('\n')
     .filter((line) => !line.startsWith('\\restrict') && !line.startsWith('\\unrestrict'))
@@ -60,7 +84,7 @@ describe('Atlas S0 T3 Python vs TS migration runner (real PG16)', () => {
     expect(processed.at(-1)).toBe('061_a2a_tasks.sql');
     expect(await applyPending(tsPool, migrationsDir)).toEqual([]);
 
-    const python = resolve(atlasRoot, '.venv/bin/python');
+    const python = process.env.ATLAS_TEST_PYTHON ?? resolve(atlasRoot, '.venv/bin/python');
     expect(existsSync(python)).toBe(true);
     const script = [
       'import sys\nfrom pathlib import Path',
@@ -75,7 +99,7 @@ describe('Atlas S0 T3 Python vs TS migration runner (real PG16)', () => {
     ].join('\n');
     const pyOut = execFileSync(
       python,
-      ['-c', script, `postgresql+psycopg://loom:loom@localhost:8701/${pyDb}`, migrationsDir],
+      ['-c', script, pyDsn(pyDb), migrationsDir],
       { encoding: 'utf8', cwd: atlasRoot },
     ).trim().split('\n');
     expect(pyOut).toEqual(['61', '061_a2a_tasks.sql', '0']);

@@ -7,6 +7,7 @@ import {
   UserStore, validateUsername, type AuthUserStore,
 } from './accounts.js';
 import { can, type Principal, type Role } from './principals.js';
+import { readEnvProfile } from '../config.js';
 import { validatePassword } from '../security/password_policy.js';
 import { SESSION_COOKIE, SessionStore, sessionTtlSeconds, type AuthSessionStore } from './sessions.js';
 import { LoginThrottle } from './throttle.js';
@@ -47,7 +48,7 @@ export function presentedToken(request: FastifyRequest): string | null {
 }
 
 function cookieSecure(env: NodeJS.ProcessEnv): boolean {
-  return env.ATLAS_ENV === 'prod' && env.ATLAS_ENABLE_DEMO_MOCK !== '1';
+  return readEnvProfile(env) === 'prod' && env.ATLAS_ENABLE_DEMO_MOCK !== '1';
 }
 
 function sessionCookie(token: string, env: NodeJS.ProcessEnv): string {

@@ -6,7 +6,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Pool } from 'pg';
 import { z } from 'zod';
 
-import { loadConfig, type AppConfig } from './config.js';
+import { loadConfig, readPositiveInt, readStorageBackend, type AppConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { registerAuthRoutes } from './iam/routes.js';
 import type { AuthUserStore } from './iam/accounts.js';
@@ -14,7 +14,8 @@ import type { AuthSessionStore } from './iam/sessions.js';
 import { PgUserStore } from './iam/pg_accounts.js';
 import { PgSessionStore } from './iam/pg_sessions.js';
 import { can } from './iam/principals.js';
-import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE } from './iam/accounts.js';
+import { CODE_PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED_MESSAGE, demoSurfaceEnabled } from './iam/accounts.js';
+import { registerOpenApi } from './openapi.js';
 
 interface GraphRow {
   id: string;
@@ -66,7 +67,7 @@ export interface AppOptions {
   iamSessions?: AuthSessionStore;
 }
 
-export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database>; auth: ReturnType<typeof registerAuthRoutes> } {
+export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool: Pool; db: Kysely<Database>; auth: ReturnType<typeof registerAuthRoutes>; openapi: ReturnType<typeof registerOpenApi> } {
   const config = options.config ?? loadConfig();
   const pool = options.pool ?? new Pool({ connectionString: config.databaseUrl });
   const db = new Kysely<Database>({
@@ -94,6 +95,18 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     });
   });
 
+  const openapi = registerOpenApi(app);
+
+  const maxBodyBytes = config.maxBodyBytes ?? readPositiveInt('ATLAS_MAX_BODY_BYTES', 2 * 1024 * 1024);
+  app.addHook('onRequest', async (request, reply) => {
+    if (!request.url.startsWith('/api/') || !['POST', 'PUT', 'PATCH'].includes(request.method)) return undefined;
+    const raw = request.headers['content-length'];
+    if (typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > maxBodyBytes) {
+      return reply.code(413).send({ detail: '请求体超过大小上限' });
+    }
+    return undefined;
+  });
+
   const auditLogin = options.auditAuth
     ? async (entry: { tenantId: string; actor: string; ip: string }) => {
         const seqResult = await pool.query<{ seq: string }>("SELECT nextval('storage_id_seq') AS seq");
@@ -105,7 +118,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
         );
       }
     : undefined;
-  const iamStorage = options.iamStorage ?? (process.env.ATLAS_STORAGE_BACKEND === 'pg' ? 'pg' : 'memory');
+  const iamStorage = options.iamStorage ?? (config.storageBackend ?? readStorageBackend());
   const iamUsers = options.iamUsers ?? (iamStorage === 'pg' ? new PgUserStore(pool) : undefined);
   const iamSessions = options.iamSessions ?? (iamStorage === 'pg' ? new PgSessionStore(pool) : undefined);
   const auth = registerAuthRoutes(app, {
@@ -114,7 +127,7 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     ...(iamSessions ? { sessions: iamSessions } : {}),
   });
 
-  app.get('/api/health', async () => ({ status: 'ok', demo_surface: false }));
+  app.get('/api/health', async () => ({ status: 'ok', demo_surface: demoSurfaceEnabled() }));
 
   app.get('/api/ready', async (_request, reply) => {
     try {
@@ -131,11 +144,12 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
   });
 
   app.get('/metrics', async (request, reply) => {
-    if (config.metricsToken) {
-      const token = bearer(request);
-      if (!token || !constantTimeEquals(token, config.metricsToken)) {
-        return reply.code(401).send({ detail: 'unauthorized' });
-      }
+    const prod = (process.env.ATLAS_ENV ?? 'dev').trim().toLowerCase() === 'prod';
+    if (prod) {
+      const token = config.metricsToken;
+      if (!token) return reply.code(404).send();
+      const authorization = request.headers.authorization ?? '';
+      if (!constantTimeEquals(authorization, `Bearer ${token}`)) return reply.code(401).send();
     }
     const body = [
       '# HELP atlas_up Atlas 进程存活标记（恒为 1）',
@@ -222,5 +236,5 @@ export function buildApp(options: AppOptions = {}): { app: FastifyInstance; pool
     }
   });
 
-  return { app, pool, db, auth };
+  return { app, pool, db, auth, openapi };
 }
