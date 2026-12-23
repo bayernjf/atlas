@@ -1,0 +1,47 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+
+import { ApiError } from '../errors.js';
+import { PgGraphStore } from './store.js';
+import type { Pool } from 'pg';
+
+export interface GraphRouteDeps {
+  /** 与 app.ts 内联 graphs 路由同一 actor 解析链：principal（含改密门）→ bearer token 回退。 */
+  resolveActor(request: FastifyRequest, needOperate: boolean): Promise<{ tenant: string; actor: string }>;
+}
+
+function queryValue(request: FastifyRequest, name: string): unknown {
+  const query = request.query as Record<string, unknown> | undefined;
+  return query ? query[name] : undefined;
+}
+
+/** 对齐 Python FastAPI `int | None` query 解析：非法整数 → 422。 */
+function parseReleaseVersion(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const text = String(raw).trim();
+  if (!/^-?\d+$/.test(text)) {
+    throw new ApiError(422, [{ message: 'releaseVersion 必须为整数', received: raw }]);
+  }
+  return Number.parseInt(text, 10);
+}
+
+export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: GraphRouteDeps): void {
+  const store = new PgGraphStore(pool);
+
+  app.get('/api/graphs/:graph_id', { schema: { operationId: 'get_graph' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, false);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    const releaseVersion = parseReleaseVersion(queryValue(request, 'releaseVersion'));
+    const raw = await store.get(graphId, tenant, releaseVersion);
+    if (raw === null) {
+      // 跨租户访问同样 404，不泄漏资源存在性（04 §5.14）
+      throw new ApiError(404, `Graph 不存在：${graphId}`);
+    }
+    return raw;
+  });
+
+  app.get('/api/graphs/:graph_id/versions', { schema: { operationId: 'list_graph_versions' } }, async (request) => {
+    const { tenant } = await deps.resolveActor(request, false);
+    const { graph_id: graphId } = request.params as { graph_id: string };
+    return { items: await store.listVersions(graphId, tenant) };
+  });
+}
