@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 /**
  * Compatible with `src/atlas/security/secrets.py`:
@@ -20,8 +21,32 @@ export class SecretError extends Error {
   }
 }
 
-export class SecretUnavailable extends SecretError {}
-export class SecretDecryptError extends SecretError {}
+export class SecretUnavailable extends SecretError {
+  readonly code = 'SECRET_UNAVAILABLE';
+}
+
+export class SecretDecryptError extends SecretError {
+  readonly code = 'SECRET_DECRYPT_ERROR';
+}
+
+export const SENSITIVE_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie']);
+export const REDACTED = '***';
+
+const SECRET_REF_RE = /secret:\/\/([A-Za-z0-9_.\-]+)/g;
+const ENVELOPE_RE = /enc\$v1\$[A-Za-z0-9_.\-]+\$[A-Za-z0-9_\-]+\$[A-Za-z0-9_\-]+|enc\$v1\$plain\$[A-Za-z0-9_\-]+/g;
+
+export function readSecret(name: string, env: NodeJS.ProcessEnv = process.env): string {
+  const fileRef = (env[`${name}_FILE`] ?? '').trim();
+  if (!fileRef) return (env[name] ?? '').trim();
+  let raw: string;
+  try {
+    raw = readFileSync(fileRef, 'utf8');
+  } catch {
+    return '';
+  }
+  if (raw.endsWith('\r\n')) return raw.slice(0, -2);
+  return raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+}
 
 const B64URL_RE = /^[A-Za-z0-9_-]*$/;
 
@@ -161,4 +186,69 @@ export class AesGcmSecretProvider implements SecretProvider {
       throw new SecretDecryptError(`AES-GCM decrypt failed: ${(error as Error).name}`);
     }
   }
+}
+
+
+export function buildSecretProviderFromEnv(env: NodeJS.ProcessEnv = process.env): SecretProvider {
+  const rawSecrets = (env.ATLAS_SECRETS ?? '').trim();
+  let secrets: Record<string, string> = {};
+  if (rawSecrets) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawSecrets);
+    } catch {
+      throw new Error('ATLAS_SECRETS 不是合法 JSON 对象');
+    }
+    if (
+      !parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+      || !Object.values(parsed).every((value) => typeof value === 'string')
+    ) {
+      throw new Error('ATLAS_SECRETS 必须是 {name: str} 的 JSON 对象');
+    }
+    secrets = Object.fromEntries(Object.entries(parsed as Record<string, string>));
+  }
+  const master = readSecret('ATLAS_MASTER_KEY', env).trim();
+  if (!master) {
+    console.warn(
+      'ATLAS_MASTER_KEY 未配置：使用明文 secret provider，秘密不受加密保护，仅限 dev/demo；生产必须配置 32 字节主密钥。',
+    );
+    return new PlaintextSecretProvider(secrets);
+  }
+  const kid = (env.ATLAS_MASTER_KEY_ID ?? '').trim() || DEFAULT_KEY_ID;
+  try {
+    const key = decodeMasterKey(master);
+    return new AesGcmSecretProvider(key, kid, secrets);
+  } catch (error) {
+    throw new Error('配置了 ATLAS_MASTER_KEY 但 AES-GCM 后端不可用或密钥非法，启动中止', {
+      cause: error,
+    });
+  }
+}
+
+export function resolveReferences(text: unknown, provider: SecretProvider | null): unknown {
+  if (typeof text !== 'string') return text;
+  let resolved = text.replace(ENVELOPE_RE, (match) => {
+    if (provider === null) throw new SecretUnavailable('检测到 enc$ 信封但未配置 secret provider');
+    return provider.decrypt(match);
+  });
+  resolved = resolved.replace(SECRET_REF_RE, (match, name: string) => {
+    if (provider === null) throw new SecretUnavailable(`检测到 secret://${name} 但未配置 secret provider`);
+    return provider.getSecret(name);
+  });
+  return resolved;
+}
+
+export function redactHeaders(headers: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!headers) return {};
+  const redacted: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
+      redacted[key] = REDACTED;
+    } else if (typeof value === 'string' && (value.startsWith(ENVELOPE_PREFIX) || value.startsWith('secret://'))) {
+      redacted[key] = REDACTED;
+    } else {
+      redacted[key] = value;
+    }
+  }
+  return redacted;
 }
