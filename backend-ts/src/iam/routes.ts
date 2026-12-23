@@ -2,13 +2,28 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import { ApiError } from '../errors.js';
-import { UserStore } from './accounts.js';
+import { DuplicateUserError, UserStore, validateUsername } from './accounts.js';
+import { can, type Role } from './principals.js';
 import { validatePassword } from '../security/password_policy.js';
 import { SESSION_COOKIE, SessionStore, sessionTtlSeconds } from './sessions.js';
 import { LoginThrottle } from './throttle.js';
 
 const LoginBody = z.object({ username: z.string(), password: z.string() });
 const ChangePasswordBody = z.object({ oldPassword: z.string(), newPassword: z.string() });
+const CreateUserBody = z.object({
+  username: z.string(),
+  password: z.string(),
+  displayName: z.string(),
+  role: z.enum(['viewer', 'operator', 'admin']),
+});
+const UpdateUserBody = z.object({
+  displayName: z.string().nullable().optional(),
+  role: z.enum(['viewer', 'operator', 'admin']).nullable().optional(),
+  status: z.enum(['active', 'disabled']).nullable().optional(),
+});
+const ResetPasswordBody = z.object({ newPassword: z.string() });
+
+
 
 export function presentedToken(request: FastifyRequest): string | null {
   if ('authorization' in request.headers) {
@@ -89,11 +104,15 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (throttle.isLocked(throttleKey, current)) {
       throw new ApiError(429, '登录尝试过于频繁，请稍后再试');
     }
-    const principal = users.authenticate(username, password);
-    if (!principal) {
+    const authResult = users.authenticateLogin(username, password);
+    if (!authResult.principal) {
+      if (authResult.disabled) {
+        throw authError(403, 'AUTH_ACCOUNT_DISABLED', '账号已停用，请联系管理员');
+      }
       throttle.recordFailure(throttleKey, current);
       throw authError(401, 'AUTH_INVALID_CREDENTIALS', '用户名或密码错误');
     }
+    const principal = authResult.principal;
     throttle.reset(throttleKey);
     const token = sessions.issue(principal, { now: current, ttlSeconds: sessionTtlSeconds(env) });
     reply.header('set-cookie', sessionCookie(token, env));
@@ -130,9 +149,70 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (newPassword === oldPassword) {
       throw new ApiError(422, '新密码不能与原密码相同');
     }
-    users.setPassword(principal.tenantId, principal.username, newPassword);
+    users.setPassword(principal.tenantId, principal.username, newPassword, true);
     sessions.revokeForUser(principal.tenantId, principal.username, token);
     return { changed: true };
+  });
+
+  const requireAdmin = (request: FastifyRequest) => {
+    const auth = requirePrincipal(request);
+    if (!can(auth.principal.role, 'administer')) {
+      throw new ApiError(403, { code: 'AUTH_FORBIDDEN', message: '当前角色无权执行此操作' });
+    }
+    return auth;
+  };
+
+  app.get('/api/users', async (request) => {
+    const { principal } = requireAdmin(request);
+    return users.list(principal.tenantId);
+  });
+
+  app.post('/api/users', async (request, reply) => {
+    const { principal } = requireAdmin(request);
+    const parsed = CreateUserBody.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
+    const { username, password, displayName, role } = parsed.data;
+    try {
+      validateUsername(username);
+      validatePassword(password);
+    } catch (error) {
+      throw new ApiError(422, (error as Error).message);
+    }
+    if (!displayName.trim()) throw new ApiError(422, '显示名不能为空');
+    try {
+      const created = users.create(principal.tenantId, username, password, displayName.trim(), role);
+      reply.code(201);
+      return created;
+    } catch (error) {
+      if (error instanceof DuplicateUserError) throw new ApiError(409, '用户名已存在');
+      throw error;
+    }
+  });
+
+  app.patch('/api/users/:username', async (request) => {
+    const { principal } = requireAdmin(request);
+    const { username } = request.params as { username: string };
+    if (!users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
+    const parsed = UpdateUserBody.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
+    const updated = users.update(principal.tenantId, username, parsed.data);
+    return updated!;
+  });
+
+  app.post('/api/users/:username/reset-password', async (request) => {
+    const { principal } = requireAdmin(request);
+    const { username } = request.params as { username: string };
+    if (!users.get(principal.tenantId, username)) throw new ApiError(404, '用户不存在');
+    const parsed = ResetPasswordBody.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
+    try {
+      validatePassword(parsed.data.newPassword);
+    } catch (error) {
+      throw new ApiError(422, (error as Error).message);
+    }
+    users.setPassword(principal.tenantId, username, parsed.data.newPassword, false);
+    sessions.revokeForUser(principal.tenantId, username);
+    return { reset: true };
   });
 
   return { users, sessions, throttle, principalForRequest };

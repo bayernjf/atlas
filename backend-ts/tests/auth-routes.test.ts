@@ -201,4 +201,103 @@ describe('auth routes', () => {
       await db.destroy();
     }
   });
+
+  it('manages tenant users, disables login and resets password with session revocation', async () => {
+    const built = buildApp({ config: { databaseUrl: 'postgresql://unused', apiToken: '', metricsToken: '' } });
+    const { app, db } = built;
+    try {
+      const login = (username: string, password: string) => app.inject({
+        method: 'POST', url: '/api/auth/login', payload: { username, password },
+      });
+      const viewerLogin = await login('viewer-a', 'viewer123');
+      const viewer = viewerLogin.json().token as string;
+      const noAdmin = await app.inject({ method: 'GET', url: '/api/users', headers: { authorization: `Bearer ${viewer}` } });
+      expect(noAdmin.statusCode).toBe(403);
+
+      const adminLogin = await login('admin-a', 'admin123');
+      const adminHeader = { authorization: `Bearer ${adminLogin.json().token as string}` };
+      const list = await app.inject({ method: 'GET', url: '/api/users', headers: adminHeader });
+      expect(list.statusCode).toBe(200);
+      expect(list.json().map((u: { username: string }) => u.username)).toEqual(['admin-a', 'operator-a', 'viewer-a']);
+
+      for (const [payload, message] of [
+        [{ username: 'BadName', password: 'StrongPass!2026', displayName: 'x', role: 'viewer' }, '用户名仅允许小写字母、数字及 _ . -'],
+        [{ username: 'new-user', password: '12345678', displayName: 'x', role: 'viewer' }, '密码过于常见，请更换更强的密码'],
+        [{ username: 'new-user', password: 'StrongPass!2026', displayName: '   ', role: 'viewer' }, '显示名不能为空'],
+      ] as const) {
+        const bad = await app.inject({ method: 'POST', url: '/api/users', headers: adminHeader, payload });
+        expect(bad.statusCode).toBe(422);
+        expect(bad.json()).toEqual({ detail: message });
+      }
+
+      const created = await app.inject({
+        method: 'POST', url: '/api/users', headers: adminHeader,
+        payload: { username: 'new-user', password: 'StrongPass!2026', displayName: ' 新用户 ', role: 'viewer' },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.json()).toMatchObject({
+        username: 'new-user', displayName: '新用户', role: 'viewer', status: 'active',
+      });
+      const dup = await app.inject({
+        method: 'POST', url: '/api/users', headers: adminHeader,
+        payload: { username: 'new-user', password: 'StrongPass!2026', displayName: 'x', role: 'viewer' },
+      });
+      expect(dup.statusCode).toBe(409);
+      expect(dup.json()).toEqual({ detail: '用户名已存在' });
+
+      const patched = await app.inject({
+        method: 'PATCH', url: '/api/users/new-user', headers: adminHeader,
+        payload: { displayName: '运营新用户', role: 'operator' },
+      });
+      expect(patched.statusCode).toBe(200);
+      expect(patched.json()).toMatchObject({ username: 'new-user', displayName: '运营新用户', role: 'operator', status: 'active' });
+      const missing = await app.inject({
+        method: 'PATCH', url: '/api/users/ghost', headers: adminHeader, payload: { role: 'viewer' },
+      });
+      expect(missing.statusCode).toBe(404);
+      expect(missing.json()).toEqual({ detail: '用户不存在' });
+
+      const newLogin = await login('new-user', 'StrongPass!2026');
+      expect(newLogin.statusCode).toBe(200);
+      const newToken = newLogin.json().token as string;
+      const weakReset = await app.inject({
+        method: 'POST', url: '/api/users/new-user/reset-password', headers: adminHeader,
+        payload: { newPassword: 'password' },
+      });
+      expect(weakReset.statusCode).toBe(422);
+      const reset = await app.inject({
+        method: 'POST', url: '/api/users/new-user/reset-password', headers: adminHeader,
+        payload: { newPassword: 'ResetPass!2026' },
+      });
+      expect(reset.statusCode).toBe(200);
+      expect(reset.json()).toEqual({ reset: true });
+      const revoked = await app.inject({
+        method: 'GET', url: '/api/auth/me', headers: { authorization: `Bearer ${newToken}` },
+      });
+      expect(revoked.statusCode).toBe(401);
+      expect((await login('new-user', 'StrongPass!2026')).statusCode).toBe(401);
+      expect((await login('new-user', 'ResetPass!2026')).statusCode).toBe(200);
+
+      const disabled = await app.inject({
+        method: 'PATCH', url: '/api/users/viewer-a', headers: adminHeader, payload: { status: 'disabled' },
+      });
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json().status).toBe('disabled');
+      const disabledLogin = await login('viewer-a', 'viewer123');
+      expect(disabledLogin.statusCode).toBe(403);
+      expect(disabledLogin.json()).toEqual({
+        detail: { code: 'AUTH_ACCOUNT_DISABLED', message: '账号已停用，请联系管理员' },
+      });
+
+      const otherAdmin = await login('admin-b', 'admin123');
+      const crossTenant = await app.inject({
+        method: 'PATCH', url: '/api/users/admin-a',
+        headers: { authorization: `Bearer ${otherAdmin.json().token as string}` }, payload: { role: 'viewer' },
+      });
+      expect(crossTenant.statusCode).toBe(404);
+    } finally {
+      await app.close();
+      await db.destroy();
+    }
+  });
 });
