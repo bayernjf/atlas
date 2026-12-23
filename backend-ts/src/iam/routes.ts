@@ -2,11 +2,13 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import { ApiError } from '../errors.js';
-import { authenticate } from './principals.js';
+import { UserStore } from './accounts.js';
+import { validatePassword } from '../security/password_policy.js';
 import { SESSION_COOKIE, SessionStore, sessionTtlSeconds } from './sessions.js';
 import { LoginThrottle } from './throttle.js';
 
 const LoginBody = z.object({ username: z.string(), password: z.string() });
+const ChangePasswordBody = z.object({ oldPassword: z.string(), newPassword: z.string() });
 
 export function presentedToken(request: FastifyRequest): string | null {
   if ('authorization' in request.headers) {
@@ -45,18 +47,21 @@ function authError(statusCode: number, code: string, message: string): ApiError 
 }
 
 export interface AuthRouteDeps {
+  users?: UserStore;
   sessions?: SessionStore;
   throttle?: LoginThrottle;
   now?: () => number;
 }
 
 export interface AuthService {
+  users: UserStore;
   sessions: SessionStore;
   throttle: LoginThrottle;
   principalForRequest(request: FastifyRequest): ReturnType<SessionStore['principalForToken']>;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {}): AuthService {
+  const users = deps.users ?? new UserStore();
   const sessions = deps.sessions ?? new SessionStore();
   const throttle = deps.throttle ?? new LoginThrottle();
   const now = deps.now ?? (() => Date.now() / 1000);
@@ -84,7 +89,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     if (throttle.isLocked(throttleKey, current)) {
       throw new ApiError(429, '登录尝试过于频繁，请稍后再试');
     }
-    const principal = authenticate(username, password);
+    const principal = users.authenticate(username, password);
     if (!principal) {
       throttle.recordFailure(throttleKey, current);
       throw authError(401, 'AUTH_INVALID_CREDENTIALS', '用户名或密码错误');
@@ -107,5 +112,28 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps = {
     return { logged_out: true };
   });
 
-  return { sessions, throttle, principalForRequest };
+  app.post('/api/auth/change-password', async (request) => {
+    const parsed = ChangePasswordBody.safeParse(request.body);
+    if (!parsed.success) {
+      throw new ApiError(422, { code: 'REQUEST_VALIDATION_ERROR', message: '请求参数无效' });
+    }
+    const { principal, token } = requirePrincipal(request);
+    const { oldPassword, newPassword } = parsed.data;
+    if (!users.verifyCurrentPassword(principal.tenantId, principal.username, oldPassword)) {
+      throw new ApiError(400, { code: 'AUTH_OLD_PASSWORD_INVALID', message: '原密码错误' });
+    }
+    try {
+      validatePassword(newPassword);
+    } catch (error) {
+      throw new ApiError(422, (error as Error).message);
+    }
+    if (newPassword === oldPassword) {
+      throw new ApiError(422, '新密码不能与原密码相同');
+    }
+    users.setPassword(principal.tenantId, principal.username, newPassword);
+    sessions.revokeForUser(principal.tenantId, principal.username, token);
+    return { changed: true };
+  });
+
+  return { users, sessions, throttle, principalForRequest };
 }

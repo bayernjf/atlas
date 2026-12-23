@@ -136,4 +136,69 @@ describe('auth routes', () => {
       await rehearsal.db.destroy();
     }
   });
+
+  it('changes password, keeps current session, revokes others and swaps login credential', async () => {
+    const built = buildApp({ config: { databaseUrl: 'postgresql://unused', apiToken: '', metricsToken: '' } });
+    const { app, db } = built;
+    try {
+      const login = async (password: string) => app.inject({
+        method: 'POST', url: '/api/auth/login', payload: { username: 'operator-a', password },
+      });
+      const first = await login('operator123');
+      const second = await login('operator123');
+      expect(first.statusCode).toBe(200);
+      expect(second.statusCode).toBe(200);
+      const firstToken = first.json().token as string;
+      const secondToken = second.json().token as string;
+      const changeUrl = '/api/auth/change-password';
+
+      const unauth = await app.inject({
+        method: 'POST', url: changeUrl, payload: { oldPassword: 'operator123', newPassword: 'StrongPass!2026' },
+      });
+      expect(unauth.statusCode).toBe(401);
+
+      const wrongOld = await app.inject({
+        method: 'POST', url: changeUrl, headers: { authorization: `Bearer ${secondToken}` },
+        payload: { oldPassword: 'nope', newPassword: 'StrongPass!2026' },
+      });
+      expect(wrongOld.statusCode).toBe(400);
+      expect(wrongOld.json()).toEqual({ detail: { code: 'AUTH_OLD_PASSWORD_INVALID', message: '原密码错误' } });
+
+      const weak = await app.inject({
+        method: 'POST', url: changeUrl, headers: { authorization: `Bearer ${secondToken}` },
+        payload: { oldPassword: 'operator123', newPassword: '12345678' },
+      });
+      expect(weak.statusCode).toBe(422);
+      expect(weak.json()).toEqual({ detail: '密码过于常见，请更换更强的密码' });
+
+      const same = await app.inject({
+        method: 'POST', url: changeUrl, headers: { authorization: `Bearer ${secondToken}` },
+        payload: { oldPassword: 'operator123', newPassword: 'operator123' },
+      });
+      expect(same.statusCode).toBe(422);
+      expect(same.json()).toEqual({ detail: '新密码不能与原密码相同' });
+
+      const changed = await app.inject({
+        method: 'POST', url: changeUrl, headers: { authorization: `Bearer ${secondToken}` },
+        payload: { oldPassword: 'operator123', newPassword: 'StrongPass!2026' },
+      });
+      expect(changed.statusCode).toBe(200);
+      expect(changed.json()).toEqual({ changed: true });
+
+      const oldSession = await app.inject({
+        method: 'GET', url: '/api/auth/me', headers: { authorization: `Bearer ${firstToken}` },
+      });
+      expect(oldSession.statusCode).toBe(401);
+      const currentSession = await app.inject({
+        method: 'GET', url: '/api/auth/me', headers: { authorization: `Bearer ${secondToken}` },
+      });
+      expect(currentSession.statusCode).toBe(200);
+
+      expect((await login('operator123')).statusCode).toBe(401);
+      expect((await login('StrongPass!2026')).statusCode).toBe(200);
+    } finally {
+      await app.close();
+      await db.destroy();
+    }
+  });
 });
