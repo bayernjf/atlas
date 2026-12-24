@@ -25,11 +25,14 @@ describe('Monitoring runs, metrics and report routes (real PG16)', () => {
   let adminB: { authorization: string };
 
   const now = Date.now();
-  const r1Started = iso(now - 3 * 3600 * 1000);
-  const r1Finished = iso(now - 2 * 3600 * 1000 + 10 * 1000);
-  const r2Finished = iso(now - 1 * 3600 * 1000 + 20 * 1000);
-  const r3Finished = iso(now - 30 * 60 * 1000);
-  const r4Finished = iso(now - 10 * 86400 * 1000);
+  // 锚定在当天 UTC 窗口内，避免测试在 UTC 凌晨运行时跨日拆桶。
+  const dayStart = Math.floor(now / 86400000) * 86400000;
+  const anchor = Math.max(dayStart + 60 * 1000, now - 60 * 1000);
+  const r1Started = iso(anchor - 30 * 1000);
+  const r1Finished = iso(anchor - 20 * 1000);
+  const r2Finished = iso(anchor - 10 * 1000);
+  const r3Finished = iso(anchor);
+  const r4Finished = iso(anchor - 10 * 86400 * 1000);
   const rootSpan = { traceId: 'tr-1', spanId: 'sp-root', name: 'run g1', children: [] };
 
   beforeAll(async () => {
@@ -69,7 +72,7 @@ describe('Monitoring runs, metrics and report routes (real PG16)', () => {
       spans: rootSpan, task_id: 'task-1', run_id: 'r1', agent_id: 'bot-a', runtime_id: 'rt-1',
     });
     await insert({
-      id: 'r2', graph_id: 'g1', status: 'error', started_at: iso(now - 2 * 3600 * 1000), finished_at: r2Finished,
+      id: 'r2', graph_id: 'g1', status: 'error', started_at: iso(anchor - 20 * 1000), finished_at: r2Finished,
       duration_ms: 300, error: 'boom',
       nodes: [
         { node_id: 'n1', node_type: 'tool', status: 'failed', error: 'boom' },
@@ -78,16 +81,16 @@ describe('Monitoring runs, metrics and report routes (real PG16)', () => {
       agent_id: 'bot-a',
     });
     await insert({
-      id: 'r3', graph_id: 'g2', status: 'cancelled', started_at: iso(now - 3600 * 1000), finished_at: r3Finished,
+      id: 'r3', graph_id: 'g2', status: 'cancelled', started_at: iso(anchor - 15 * 1000), finished_at: r3Finished,
       duration_ms: 200, nodes: [], resolved_version: 2,
     });
     await insert({
-      id: 'r4', graph_id: 'g1', status: 'completed', started_at: iso(now - 10 * 86400 * 1000),
+      id: 'r4', graph_id: 'g1', status: 'completed', started_at: iso(anchor - 10 * 86400 * 1000 - 1000),
       finished_at: r4Finished, duration_ms: 500, nodes: [], resolved_version: 1,
     });
     await insert({
-      id: 'r5', tenant_id: 't2', graph_id: 'g9', status: 'error', started_at: iso(now - 2 * 3600 * 1000),
-      finished_at: iso(now - 5 * 60 * 1000), duration_ms: 999, nodes: [], trace_id: 'tr-t2',
+      id: 'r5', tenant_id: 't2', graph_id: 'g9', status: 'error', started_at: iso(anchor - 20 * 1000),
+      finished_at: iso(anchor - 5 * 1000), duration_ms: 999, nodes: [], trace_id: 'tr-t2',
     });
 
     built = buildApp({
@@ -122,7 +125,7 @@ describe('Monitoring runs, metrics and report routes (real PG16)', () => {
     expect(items.map((item) => item.id)).toEqual(['r3', 'r2', 'r1', 'r4']);
     for (const item of items) expect('spans' in item).toBe(false);
     expect(items[0]).toEqual({
-      id: 'r3', graph_id: 'g2', mode: 'sync', status: 'cancelled', started_at: iso(now - 3600 * 1000),
+      id: 'r3', graph_id: 'g2', mode: 'sync', status: 'cancelled', started_at: iso(anchor - 15 * 1000),
       finished_at: r3Finished, duration_ms: 200, nodes: [], error: null, trace_id: '', resolved_version: 2,
       business: null, tool_calls: [], task_id: '', run_id: '', agent_id: '', runtime_id: '',
     });
