@@ -134,6 +134,32 @@ export class DebugSession {
     return { action, ...(overrides ? { overrides } : {}) };
   }
 
+
+  async afterException(node: RuntimeNode, context: Record<string, unknown>, outputs: Record<string, unknown>, error: string): Promise<DebugBeforeNode> {
+    if (this.cancelled) return { action: 'stop' };
+    const spec = this.breakpoints.get(node.id);
+    if (!spec?.onException) return { action: 'continue' };
+    const globalsNow = (context.global && typeof context.global === 'object' && !Array.isArray(context.global))
+      ? context.global as Record<string, unknown> : {};
+    this.snapshotChange(node.id, 'exception', globalsNow);
+    const token = `dbg-${randomUUID().replace(/-/g, '')}`;
+    let resolver!: (action: 'step' | 'continue' | 'stop') => void;
+    const promise = new Promise<'step' | 'continue' | 'stop'>((resolve) => { resolver = resolve; });
+    this.pause = {
+      token, nodeId: node.id, nodeType: node.type, reason: 'exception',
+      globals: stableJson(globalsNow) as Record<string, unknown> ?? {}, outputs: stableJson(outputs) as Record<string, unknown> ?? {},
+      resolved: false, overrides: null, resolve: resolver,
+    };
+    this.emit({ type: 'paused', token, node_id: node.id, node_type: node.type, reason: 'exception', error,
+      globals: this.pause.globals, outputs: this.pause.outputs, history: this.variableHistory.map((h) => ({ ...h })) });
+    const action = await promise;
+    const overrides = this.pause?.token === token ? this.pause.overrides : null;
+    if (action === 'continue') this.stepMode = false;
+    if (action === 'stop') this.cancelled = true;
+    if (this.cancelled) return { action: 'stop' };
+    if (overrides) this.seedBaseline({ ...globalsNow, ...overrides });
+    return { action: action === 'step' ? 'continue' : action, ...(overrides ? { overrides } : {}) };
+  }
   projection(): Record<string, unknown> | null {
     if (!this.pause || this.pause.resolved) return null;
     return { token: this.pause.token, node_id: this.pause.nodeId, node_type: this.pause.nodeType,

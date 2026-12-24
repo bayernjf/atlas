@@ -20,7 +20,10 @@ export interface ExecutionResult {
   suspended?: { nodeId: string; kind: string; resumeToken: string; summary?: string; approver?: string; cardTemplateId?: string; timeoutSeconds?: number | null; notifyRecipients?: string[]; cardContext?: Record<string, unknown>; waitType?: string; eventKey?: string; timeoutSecondsWait?: number | null } | null;
 }
 export interface DebugBeforeNode { action: 'step' | 'continue' | 'stop'; overrides?: Record<string, unknown> }
-export interface DebugHook { beforeNode?: (node: RuntimeNode, context: Record<string, unknown>, outputs: Record<string, unknown>) => Promise<DebugBeforeNode> }
+export interface DebugHook {
+  beforeNode?: (node: RuntimeNode, context: Record<string, unknown>, outputs: Record<string, unknown>) => Promise<DebugBeforeNode>;
+  afterException?: (node: RuntimeNode, context: Record<string, unknown>, outputs: Record<string, unknown>, error: string) => Promise<DebugBeforeNode>;
+}
 export interface ExecuteOptions {
   debug?: DebugHook;
   inputs?: Record<string, unknown>;
@@ -636,6 +639,16 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (options.debug?.afterException) {
+        const decision = await options.debug.afterException(node, context, outputs, message);
+        if (decision.action === 'stop') {
+          emit({ type: 'stopped', node_id: node.id, reason: 'user_stop' });
+          return { status: 'stopped', outputs, trace, error: null };
+        }
+        if (decision.overrides && Object.keys(decision.overrides).length) {
+          Object.assign(globalVars, decision.overrides);
+        }
+      }
       if (node.retry.onError === 'continue') {
         output = { status: 'FAILED', error: message };
         outputs[node.id] = output; context[node.id] = output;

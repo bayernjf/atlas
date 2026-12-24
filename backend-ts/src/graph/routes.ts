@@ -334,7 +334,10 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
     };
     const result = await executeGraph(parsed, {
       inputs, event, shadow: options.shadow, resolveGraph,
-      ...(debugSession ? { debug: { beforeNode: (node, context, outputs) => debugSession!.beforeNode(node, context, outputs) } } : {}),
+      ...(debugSession ? { debug: {
+        beforeNode: (node, context, outputs) => debugSession!.beforeNode(node, context, outputs),
+        afterException: (node, context, outputs, error) => debugSession!.afterException(node, context, outputs, error),
+      } } : {}),
       emit: (evt) => { void emit(evt); },
     });
     const rngSeed = randomInt(1, 2147483647);
