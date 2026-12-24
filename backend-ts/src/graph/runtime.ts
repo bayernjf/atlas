@@ -85,6 +85,8 @@ function lookupPath(root: unknown, path: string): unknown {
   for (const part of path.split('.')) {
     if (current === null || current === undefined) return undefined;
     if (Array.isArray(current) && /^\d+$/.test(part)) current = current[Number(part)];
+    else if (Array.isArray(current) && part === 'length') current = current.length;
+    else if (typeof current === 'string' && part === 'length') current = current.length;
     else if (isRecord(current) && part in current) current = current[part];
     else return undefined;
   }
@@ -257,7 +259,19 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
   for (const edge of graph.edges) {
     const list = outgoing.get(edge.source) ?? []; list.push(edge); outgoing.set(edge.source, list);
   }
-  let queue = graph.nodes.filter((n) => !incoming.has(n.id)).map((n) => n.id);
+  const configTargets = new Set<string>();
+  for (const n of graph.nodes) {
+    if (n.type === 'loop') {
+      for (const key of ['bodyTarget', 'exitTarget']) if (typeof n.config[key] === 'string') configTargets.add(n.config[key] as string);
+    } else if (n.type === 'condition') {
+      if (typeof n.config.defaultTarget === 'string') configTargets.add(n.config.defaultTarget);
+      if (Array.isArray(n.config.branches)) for (const b of n.config.branches) if (isRecord(b) && typeof b.target === 'string') configTargets.add(b.target);
+    } else if (n.type === 'parallel') {
+      if (typeof n.config.joinTarget === 'string') configTargets.add(n.config.joinTarget);
+      if (Array.isArray(n.config.branches)) for (const b of n.config.branches) if (isRecord(b) && typeof b.target === 'string') configTargets.add(b.target);
+    }
+  }
+  let queue = graph.nodes.filter((n) => !incoming.has(n.id) && !configTargets.has(n.id)).map((n) => n.id);
   if (queue.length === 0 && graph.nodes.length > 0) queue = [graph.nodes[0]!.id];
   const visitedCount = new Map<string, number>();
   const maxSteps = Math.max(20, graph.nodes.length * 4 + 10);
@@ -445,16 +459,41 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       } else if (node.type === 'loop') {
         const previous = isRecord(outputs[node.id]) ? outputs[node.id] as Record<string, unknown> : {};
         if (node.config.mode === 'foreach') {
-          let itemsRaw = node.config.items;
-          if (typeof itemsRaw === 'string') itemsRaw = interpolate(itemsRaw, context);
-          if (typeof itemsRaw === 'string' && itemsRaw.startsWith('{{')) itemsRaw = lookupPath(context, itemsRaw.slice(2, -2).trim());
-          const items = Array.isArray(itemsRaw) ? itemsRaw : [];
-          const index = Number(previous.index ?? -1) + 1;
-          const done = index >= items.length;
-          const results = Array.isArray(previous.results) ? previous.results as unknown[] : [];
-          output = { mode: 'foreach', items, index, item: done ? null : items[index], results,
-            target: done ? String(node.config.exitTarget ?? '') : String(node.config.bodyTarget ?? ''),
-            exitReason: done ? 'items_exhausted' : null };
+          const collectTarget = typeof node.config.collectTarget === 'string' ? node.config.collectTarget : '';
+          const bodyTarget = String(node.config.bodyTarget ?? '');
+          const exitTarget = String(node.config.exitTarget ?? '');
+          if ('items' in previous) {
+            const items = Array.isArray(previous.items) ? previous.items as unknown[] : [];
+            const index = Number(previous.index ?? 0);
+            const results = Array.isArray(previous.results) ? [...previous.results as unknown[]] : [];
+            if (collectTarget) {
+              if (outputs[collectTarget] !== undefined) results.push(outputs[collectTarget]);
+            }
+            const nextIndex = index + 1;
+            const done = nextIndex >= items.length;
+            output = { mode: 'foreach', items, index: nextIndex, item: done ? null : items[nextIndex], results,
+              target: done ? exitTarget : bodyTarget, exitReason: done ? 'items_exhausted' : null,
+              collectTarget, expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
+          } else {
+            let itemsRaw: unknown = node.config.itemsExpression ?? node.config.items;
+            if (typeof itemsRaw === 'string') {
+              const interpolated = interpolate(itemsRaw, context);
+              itemsRaw = typeof interpolated === 'string' && interpolated.startsWith('{{') ? lookupPath(context, interpolated.slice(2, -2).trim()) : interpolated;
+            }
+            if (!Array.isArray(itemsRaw)) {
+              output = { mode: 'foreach', items: [], index: 0, item: null, results: [],
+                target: exitTarget, exitReason: 'expression_error', collectTarget,
+                expression_errors: ['遍历对象必须是数组'], expressionErrorCodes: ['COND_TYPE_MISMATCH'], expressionErrorParams: [{}] };
+            } else if (itemsRaw.length === 0) {
+              output = { mode: 'foreach', items: [], index: 0, item: null, results: [],
+                target: exitTarget, exitReason: 'empty', collectTarget,
+                expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
+            } else {
+              output = { mode: 'foreach', items: itemsRaw, index: 0, item: itemsRaw[0], results: [],
+                target: bodyTarget, exitReason: null, collectTarget,
+                expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
+            }
+          }
           context[node.id] = output;
           nextIds = output.target ? [String(output.target)] : [];
         } else {

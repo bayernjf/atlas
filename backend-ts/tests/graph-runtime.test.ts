@@ -42,4 +42,24 @@ describe('graph runtime', () => {
     expect(res.status).toBe('suspended');
     expect(res.suspended?.nodeId).toBe('h');
   });
+
+  it('accumulates foreach collectTarget results across iterations', async () => {
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'loop-1', type: 'loop', config: { mode: 'foreach', itemsExpression: '{{trigger-1.context.payload.items}}', bodyTarget: 'tool-1', exitTarget: 'done-1', collectTarget: 'tool-1' } },
+      { id: 'tool-1', type: 'tool_call', config: { tool: 'noop/work', params: '{{loop-1.item}}' } },
+      { id: 'done-1', type: 'tool_call', config: { tool: 'noop/done', params: '{"count":{{loop-1.results.length}}}' } },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'loop-1' },
+      { id: 'e2', source: 'tool-1', target: 'loop-1' },
+      { id: 'e3', source: 'loop-1', target: 'done-1' },
+    ] } as never);
+    const res = await executeGraph(graph, { event: { payload: { items: ['a', 'b'] } } });
+    expect(res.status).toBe('completed');
+    const loopOut = res.outputs['loop-1'] as { results: Array<{ params_rendered: string }>; index: number; exitReason: string };
+    expect(loopOut.index).toBe(2);
+    expect(loopOut.exitReason).toBe('items_exhausted');
+    expect(loopOut.results.map((r) => r.params_rendered)).toEqual(['a', 'b']);
+    expect((res.outputs['done-1'] as { params_rendered: string }).params_rendered).toBe('{"count":2}');
+  });
 });
