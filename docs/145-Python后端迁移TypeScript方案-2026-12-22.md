@@ -1,6 +1,6 @@
 # Atlas Python 后端迁移 TypeScript 方案（2026-12-22）
 
-> 状态：**方案讨论稿 / 未立项、未开工；本稿为收敛版（2026-12-22），此前追加的「评审意见 / 优化建议」已并入正文，不再单独堆附录**。本文只定义迁移设计与验收口径，不改代码、不改依赖、不触发排期。
+> 状态：**迁移代码已收口（2026-12-24）；本稿保留为迁移设计与验收口径记录**。`backend-ts/` 已覆盖 219/219 HTTP operations、OpenAPI 语义 schema parity 214/214、DSL golden trace 16 场景与 `state_machine` 跨 run 记忆持久化；全量测试 55 files / 173 passed（`b92e19fa`，证据见 `docs/147`）。按 owner 2026-12-24 决策，Python 后端代码保留不删、仅作参考/对照 oracle/必要时回滚，不再承担后续产品需求与功能迭代；后续新功能、修复与验收只改 `backend-ts/`。运行切流/部署切换不在本轮收口范围。
 > 范围：`atlas` 后端 Python（`src/atlas/`、`tests/`）→ TypeScript/Node；`frontend/` 不改写。
 > 关联：姊妹方案见 loom 仓 `docs/34_Python后端迁移TypeScript方案-2026-12-22.md`；配套 spike 实施方案见本仓 `docs/146-S0技术验证spike实施方案-2026-12-22.md`；组合级待办 `T0-PY` 见 bayjf 仓 `docs/tier0/handoff.md`。
 > 排序约束（owner 2026-12-22）：atlas / loom 完成去 Python 前**不得迭代其他任务**（含 Tier 0 第三部分 MVP 接入）；**Loom L0 → Atlas S0 是下一项工作**。本约束取代此前「排在第三部分之后 / 时机待拍板 / 本迁移不是前置条件」的口径。

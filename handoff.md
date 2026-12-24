@@ -3,7 +3,8 @@
 ## 待办登记（标准）
 
 > 本段是本产品唯一活跃待办入口；详细背景见下方原有章节。完成一项改 `[x]`，并在“最近变更 / Recently shipped”留证据。
-> 最近同步：2026-12-21
+> 最近同步：2026-12-24
+> 2026-12-24：**Python 后端迁移代码已收口** —— `backend-ts/` 覆盖 219/219 HTTP operations、语义 schema parity 214/214、DSL golden trace 16 场景、`state_machine` 跨 run 记忆持久化；全量测试 55 files / 173 passed（`b92e19fa`）；Python 代码保留不删、仅作参考/对照/回滚，后续只改 `backend-ts/`（详见 `docs/145`、`docs/147`）。
 
 <!-- tier0:todos v1 -->
 | id | title | status | priority | owner | next | evidence | updated |
