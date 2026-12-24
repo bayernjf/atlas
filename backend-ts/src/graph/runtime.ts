@@ -130,7 +130,7 @@ export function evaluateExpression(expr: string, context: Record<string, unknown
   const asBool = (v: unknown): boolean => { if (typeof v !== 'boolean') throw new EvalError('顶层表达式必须产出布尔值'); return v; };
   const cmp = (op: string, a: unknown, b: unknown): boolean => {
     if (op === '==') return a === b; if (op === '!=') return a !== b;
-    if (a === null || a === undefined || b === null || b === undefined) throw new EvalError('缺失变量不能参与有序比较');
+    if (a === null || a === undefined || b === null || b === undefined) throw new EvalError('空值（null/缺失变量）只能做 == / != 比较，不能参与大小比较');
     if (typeof a !== typeof b) throw new EvalError('比较两侧类型不一致');
     if (typeof a === 'number' && typeof b === 'number') {
       return op === '>' ? a > b : op === '>=' ? a >= b : op === '<' ? a < b : a <= b;
@@ -406,14 +406,35 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         const branches = Array.isArray(node.config.branches) ? node.config.branches as Array<Record<string, unknown>> : [];
         let branch = '__default__'; let target = typeof node.config.defaultTarget === 'string' ? node.config.defaultTarget : '';
         const evaluation: Array<Record<string, unknown>> = [];
+        const errors: string[] = []; const errorCodes: string[] = []; const errorParams: Array<Record<string, unknown>> = [];
         for (const item of branches) {
           const label = String(item.label ?? ''); const expression = String(item.expression ?? '');
-          let result: unknown = null;
-          try { result = evaluateExpression(expression, context); } catch { result = undefined; }
-          evaluation.push({ label, expression, result: result === undefined ? null : result });
-          if (result === true) { branch = label; target = String(item.target ?? ''); break; }
+          let result: unknown;
+          try { result = evaluateExpression(expression, context); }
+          catch (error) {
+            const raw = error instanceof Error ? error.message : String(error);
+            let code = 'COND_EVAL_FAILED'; let params: Record<string, unknown> = {};
+            if (raw.includes('缺失变量') || raw.includes('空值')) code = 'COND_NULL_COMPARISON';
+            else if (raw.includes('除数不能为 0')) { code = 'COND_DIVIDE_BY_ZERO'; params = { op: '/' }; }
+            else if (raw.includes('模数不能为 0')) { code = 'COND_DIVIDE_BY_ZERO'; params = { op: '%' }; }
+            else if (raw.startsWith('不支持的函数：')) { code = 'COND_UNKNOWN_FUNC'; params = { func: raw.slice('不支持的函数：'.length) }; }
+            else if (raw.startsWith('未知标识符：')) { code = 'COND_UNKNOWN_IDENTIFIER'; params = { token: raw.slice('未知标识符：'.length) }; }
+            else if (raw.includes('参数个数')) code = 'COND_FUNC_ARITY';
+            errors.push(`分支 ${label}：${raw}`); errorCodes.push(code); errorParams.push({ branch: label, ...params });
+            evaluation.push({ label, expression, result: null });
+            continue;
+          }
+          if (typeof result !== 'boolean') {
+            const actual = result === null || result === undefined ? 'null' : Array.isArray(result) ? 'array' : typeof result === 'number' ? (Number.isInteger(result) ? 'integer' : 'number') : typeof result;
+            errors.push(`分支 ${label}：表达式结果必须是布尔值，实际为 ${actual}`);
+            errorCodes.push('COND_TYPE_MISMATCH'); errorParams.push({ branch: label, expected: 'boolean', actual });
+            evaluation.push({ label, expression, result: null });
+            continue;
+          }
+          evaluation.push({ label, expression, result });
+          if (result) { branch = label; target = String(item.target ?? ''); break; }
         }
-        output = { branch, target, evaluation };
+        output = { branch, target, evaluation, expression_errors: errors, expressionErrorCodes: errorCodes, expressionErrorParams: errorParams };
         context[node.id] = output;
         nextIds = target ? [target] : [];
       } else if (node.type === 'tool_call') {
