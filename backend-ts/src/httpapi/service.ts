@@ -1,4 +1,5 @@
 import { EgressDenied, EgressGuard } from '../security/egress.js';
+import { CircuitOpenError, TRANSIENT_STATUSES, getHttpResilience } from './resilience.js';
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const DEFAULT_TIMEOUT = 30;
@@ -57,16 +58,43 @@ export async function executeHttpRequest(paramsRaw: unknown): Promise<Record<str
     if (error instanceof EgressDenied) throw new HttpApiError(error.code, error.message);
     throw new HttpApiError('EGRESS_INVALID_URL', error instanceof Error ? error.message : String(error));
   }
-  let response: Response;
+  const { retry, breaker } = getHttpResilience();
+  const host = new URL(target).hostname;
   try {
-    const init: RequestInit = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(Math.trunc(timeout * 1000)) };
-    if (body !== undefined && method !== 'GET') init.body = body;
-    response = await fetch(target, init);
+    breaker.beforeCall(host);
   } catch (error) {
-    const name = error instanceof Error ? error.name : '';
-    if (name === 'TimeoutError' || name === 'AbortError') throw new HttpApiError('HTTP_TIMEOUT', 'HTTP 请求超时');
-    throw new HttpApiError('HTTP_CONNECT_ERROR', `HTTP 请求失败：${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof CircuitOpenError) throw new HttpApiError(error.code, error.message);
+    throw error;
   }
+  const allowsRetry = retry.allowsRetry(method);
+  const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  let response: Response | null = null;
+  for (let attempt = 0; attempt < retry.maxAttempts; attempt += 1) {
+    try {
+      const init: RequestInit = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(Math.trunc(timeout * 1000)) };
+      if (body !== undefined && method !== 'GET') init.body = body;
+      response = await fetch(target, init);
+    } catch (error) {
+      if (allowsRetry && attempt < retry.maxAttempts - 1) {
+        await sleepMs(retry.backoffDelay(attempt) * 1000);
+        continue;
+      }
+      breaker.recordFailure(host);
+      const name = error instanceof Error ? error.name : '';
+      if (name === 'TimeoutError' || name === 'AbortError') throw new HttpApiError('HTTP_TIMEOUT', 'HTTP 请求超时');
+      throw new HttpApiError('HTTP_CONNECT_ERROR', `HTTP 请求失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    const transient = TRANSIENT_STATUSES.has(response.status);
+    if (transient) breaker.recordFailure(host);
+    else breaker.recordSuccess(host);
+    if (transient && allowsRetry && attempt < retry.maxAttempts - 1) {
+      const retryAfter = await retry.retryAfterDelay(response);
+      await sleepMs((retryAfter ?? retry.backoffDelay(attempt)) * 1000);
+      continue;
+    }
+    break;
+  }
+  if (!response) throw new HttpApiError('HTTP_CONNECT_ERROR', 'HTTP 请求失败');
   const responseHeaders: Record<string, string> = {};
   response.headers.forEach((value, key) => { responseHeaders[key] = SENSITIVE_HEADERS.has(key.toLowerCase()) ? '***' : value; });
   const text = await response.text();
