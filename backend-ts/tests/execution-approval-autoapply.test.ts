@@ -110,4 +110,28 @@ describe('Approval card/email continuation and reflection autoapply (real PG16)'
     expect(v2.rows[0].definition.variables[0].value).toBe(800);
     expect((await built.app.inject({ method: 'POST', url: '/api/reflection/candidates/refl-auto/autoapply', headers: operatorA, payload: {} })).statusCode).toBe(409);
   });
+
+  it('suspends at event wait and resumes via wait token signal', async () => {
+    const graph = { version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', name: '触发', config: {} },
+      { id: 'wait-1', type: 'wait', name: '等待支付', config: { waitType: 'event', eventKey: 'order_paid', timeoutSeconds: 300 } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'wait-1' }] };
+    await pool.query(`INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at) VALUES ('g-wait','t1',$1::jsonb,2,now()::text)`, [JSON.stringify(graph)]);
+    const run = await built.app.inject({ method: 'POST', url: '/api/graphs/g-wait/run', headers: operatorA,
+      payload: { event: { payload: { order_id: 'w-1' } } } });
+    expect(run.statusCode).toBe(200);
+    expect(run.json().status).toBe('suspended');
+    const waits = await built.app.inject({ method: 'GET', url: '/api/waits', headers: viewerA });
+    expect(waits.statusCode).toBe(200);
+    const item = waits.json().items.find((w: { graphId: string }) => w.graphId === 'g-wait');
+    expect(item).toMatchObject({ eventKey: 'order_paid', nodeId: 'wait-1', timeoutSeconds: 300 });
+    const signaled = await built.app.inject({ method: 'POST', url: `/api/waits/${item.token}/signal`, headers: operatorA,
+      payload: { payload: { paid: true } } });
+    expect(signaled.statusCode).toBe(200);
+    expect(signaled.json()).toEqual({ token: item.token, released: true });
+    const runRow = await pool.query(`SELECT id, status, outputs FROM runs WHERE tenant_id='t1' AND graph_id='g-wait' ORDER BY started_at DESC LIMIT 1`);
+    expect(runRow.rows[0].status).toBe('completed');
+    expect(runRow.rows[0].outputs['wait-1']).toMatchObject({ status: 'completed', payload: { paid: true } });
+    expect((await built.app.inject({ method: 'POST', url: `/api/waits/${item.token}/signal`, headers: operatorA, payload: { payload: {} } })).statusCode).toBe(409);
+  });
 });

@@ -17,7 +17,7 @@ export interface ExecutionResult {
   outputs: Record<string, unknown>;
   trace: string[];
   error: string | null;
-  suspended?: { nodeId: string; kind: string; resumeToken: string; summary?: string; approver?: string; cardTemplateId?: string; timeoutSeconds?: number | null; notifyRecipients?: string[]; cardContext?: Record<string, unknown> } | null;
+  suspended?: { nodeId: string; kind: string; resumeToken: string; summary?: string; approver?: string; cardTemplateId?: string; timeoutSeconds?: number | null; notifyRecipients?: string[]; cardContext?: Record<string, unknown>; waitType?: string; eventKey?: string; timeoutSecondsWait?: number | null } | null;
 }
 export interface ExecuteOptions {
   inputs?: Record<string, unknown>;
@@ -384,8 +384,11 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
           output = { status: 'awaiting_event', payload: null };
           context[node.id] = output; outputs[node.id] = output;
           trace.push(`${node.id}(${node.type}): suspended`);
+          const timeoutWaitRaw = node.config.timeoutSeconds === undefined || node.config.timeoutSeconds === null ? null : Number(node.config.timeoutSeconds);
+          const configuredKeys = Array.isArray(node.config.eventKeys) ? node.config.eventKeys.map(String) : (typeof node.config.eventKey === 'string' ? [node.config.eventKey] : []);
           return stopFor({ status: 'suspended', outputs, trace, error: null,
-            suspended: { nodeId: node.id, kind: `wait-${node.id}`, resumeToken } });
+            suspended: { nodeId: node.id, kind: `wait-${node.id}`, resumeToken, waitType: 'event',
+              eventKey: configuredKeys[0] ?? '', timeoutSecondsWait: timeoutWaitRaw !== null && Number.isFinite(timeoutWaitRaw) ? timeoutWaitRaw : null } });
         }
         output = { status: 'completed', payload };
         context[node.id] = output;

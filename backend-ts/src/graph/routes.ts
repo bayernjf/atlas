@@ -305,6 +305,8 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
               summary: result.suspended.summary ?? '', approver: result.suspended.approver ?? '',
               cardTemplateId: result.suspended.cardTemplateId ?? '', timeoutSeconds: result.suspended.timeoutSeconds ?? null,
               notifyRecipients: result.suspended.notifyRecipients ?? [],
+              waitType: result.suspended.waitType ?? '', eventKey: result.suspended.eventKey ?? '',
+              waitTimeoutSeconds: result.suspended.timeoutSecondsWait ?? null,
               cardContext: result.suspended.cardContext ?? {},
             }), new Date().toISOString()],
         );

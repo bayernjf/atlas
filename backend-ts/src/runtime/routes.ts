@@ -3,6 +3,8 @@ import type { Pool } from 'pg';
 
 import { ApiError } from '../errors.js';
 import type { Capability } from '../templates/routes.js';
+import { PgGraphStore } from '../graph/store.js';
+import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -236,9 +238,74 @@ export function registerRuntimeRoutes(app: FastifyInstance, pool: Pool, deps: Ac
   });
 
   const queuedSignals = new Map<string, Array<Record<string, unknown>>>();
+  const resumeWaitToken = async (tenant: string, token: string, signalPayload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const found = await pool.query(
+      `SELECT resume_token, run_id, node_id, payload, created_at, resumed_at FROM interruptions WHERE tenant_id=$1 AND resume_token=$2`,
+      [tenant, token],
+    );
+    const row = found.rows[0] as Record<string, unknown> | undefined;
+    if (!row) throw new ApiError(404, { code: 'WAIT_TOKEN_NOT_FOUND', message: `等待不存在或已清理：${token}` });
+    if (row.resumed_at) throw new ApiError(409, { code: 'WAIT_ALREADY_SIGNALED', message: '该等待已有信号，重复提交不生效' });
+    const rawPayload = row.payload;
+    const data = typeof rawPayload === 'string' ? JSON.parse(rawPayload) as Record<string, unknown> : (isRecord(rawPayload) ? rawPayload : {});
+    const graphId = String(data.graphId ?? '');
+    const graphVersion = data.graphVersion === null || data.graphVersion === undefined ? null : Number(data.graphVersion);
+    const store = new PgGraphStore(pool);
+    const graphRaw = await store.get(graphId, tenant, graphVersion);
+    if (!graphRaw) throw new ApiError(404, `Graph 不存在：${graphId}`);
+    const parsed = parseGraphDefinition(graphRaw as never);
+    const inputs: Record<string, unknown> = isRecord(data.inputs) ? { ...data.inputs } : {};
+    const waitEvents: Record<string, unknown> = isRecord(inputs.waitEvents) ? { ...inputs.waitEvents } : {};
+    waitEvents[String(row.node_id)] = signalPayload;
+    inputs.waitEvents = waitEvents;
+    const event = isRecord(data.event) ? data.event : {};
+    const resolveGraph = async (ref: string) => {
+      const [id, ver] = ref.split('@');
+      if (!id) return null;
+      const sub = await store.get(id, tenant, ver ? Number.parseInt(ver, 10) : null);
+      return sub ? parseGraphDefinition(sub as never) : null;
+    };
+    const res = await executeGraph(parsed, { inputs, event, resolveGraph });
+    const nowIso = new Date().toISOString();
+    await pool.query(
+      `UPDATE runs SET status=$3, outputs=$4::jsonb, trace=$5::jsonb, error=$6, suspended_at=NULL, finished_at=$7 WHERE id=$1 AND tenant_id=$2`,
+      [String(row.run_id), tenant, res.status, JSON.stringify(res.outputs), JSON.stringify(res.trace), res.error, res.status === 'suspended' ? null : nowIso],
+    );
+    await pool.query(
+      `UPDATE interruptions SET resumed_at = CURRENT_TIMESTAMP, resumed_by = 'wait-signal' WHERE tenant_id=$1 AND resume_token=$2`,
+      [tenant, token],
+    );
+    if (res.status === 'suspended' && res.suspended) {
+      try {
+        await pool.query(
+          `INSERT INTO interruptions (resume_token, tenant_id, run_id, node_id, kind, payload, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)`,
+          [res.suspended.resumeToken, tenant, String(row.run_id), res.suspended.nodeId, res.suspended.kind,
+            JSON.stringify({ graphId, graphVersion, inputs, event, waitType: res.suspended.waitType ?? '', eventKey: res.suspended.eventKey ?? '',
+              waitTimeoutSeconds: res.suspended.timeoutSecondsWait ?? null }), nowIso],
+        );
+      } catch { /* ignore */ }
+    }
+    return { token, released: true, runId: String(row.run_id), status: res.status };
+  };
   app.get('/api/waits', { schema: { operationId: 'wait_list' } }, async (request) => {
-    await deps.resolveActor(request, 'read');
-    return { items: [] };
+    const { tenant } = await deps.resolveActor(request, 'read');
+    const result = await pool.query(
+      `SELECT resume_token, node_id, kind, payload, created_at FROM interruptions
+       WHERE tenant_id=$1 AND resumed_at IS NULL AND kind LIKE 'wait%' ORDER BY created_at DESC`, [tenant],
+    );
+    const items = result.rows.map((row: Record<string, unknown>) => {
+      const raw = row.payload;
+      let data: Record<string, unknown> = {};
+      try { data = typeof raw === 'string' ? JSON.parse(raw) as Record<string, unknown> : (isRecord(raw) ? raw : {}); } catch { data = {}; }
+      const timeout = data.waitTimeoutSeconds === null || data.waitTimeoutSeconds === undefined ? null : Number(data.waitTimeoutSeconds);
+      const createdMs = row.created_at ? Date.parse(String(row.created_at)) : NaN;
+      const deadlineAt = timeout !== null && Number.isFinite(createdMs) && Number.isFinite(timeout)
+        ? new Date(createdMs + timeout * 1000).toISOString() : null;
+      return { token: row.resume_token, eventKey: String(data.eventKey ?? ''), nodeId: row.node_id,
+        graphId: String(data.graphId ?? ''), timeoutSeconds: timeout, deadlineAt };
+    });
+    return { items };
   });
 
   app.post('/api/waits/events', { schema: { operationId: 'wait_signal_event' } }, async (request) => {
@@ -262,18 +329,41 @@ export function registerRuntimeRoutes(app: FastifyInstance, pool: Pool, deps: Ac
         code: 'WAIT_EVENT_PAYLOAD_TOO_LARGE', message: 'payload 序列化后不能超过 4096 字节', params: { max: 4096 },
       });
     }
-    const key = `${tenant}:${rawKey}`;
-    const queue = queuedSignals.get(key) ?? [];
-    if (queue.length >= 4) queue.shift();
-    queue.push(rawPayload);
-    queuedSignals.set(key, queue);
-    return { released: 0, queued: true };
+    const pending = await pool.query(
+      `SELECT resume_token, payload FROM interruptions
+       WHERE tenant_id=$1 AND resumed_at IS NULL AND kind LIKE 'wait%' ORDER BY created_at`, [tenant],
+    );
+    const matched: string[] = [];
+    for (const row of pending.rows as Array<Record<string, unknown>>) {
+      const raw = row.payload;
+      let data: Record<string, unknown> = {};
+      try { data = typeof raw === 'string' ? JSON.parse(raw) as Record<string, unknown> : (isRecord(raw) ? raw : {}); } catch { data = {}; }
+      if (data.eventKey === rawKey) matched.push(String(row.resume_token));
+    }
+    let released = 0;
+    for (const token of matched) {
+      try { await resumeWaitToken(tenant, token, rawPayload); released += 1; }
+      catch { /* 单个等待恢复失败不阻断其余 */ }
+    }
+    if (released === 0) {
+      const key = `${tenant}:${rawKey}`;
+      const queue = queuedSignals.get(key) ?? [];
+      if (queue.length >= 4) queue.shift();
+      queue.push(rawPayload);
+      queuedSignals.set(key, queue);
+      return { released: 0, queued: true };
+    }
+    return { released, queued: false };
   });
 
   app.post('/api/waits/:token/signal', { schema: { operationId: 'wait_signal_token' } }, async (request) => {
-    await deps.resolveActor(request, 'operate');
+    const { tenant } = await deps.resolveActor(request, 'operate');
     const { token } = request.params as { token: string };
-    throw new ApiError(404, { code: 'WAIT_TOKEN_NOT_FOUND', message: `等待不存在或已清理：${token}` });
+    const body = isRecord(request.body) ? request.body : {};
+    const rawPayload = body.payload === undefined || body.payload === null ? {} : body.payload;
+    if (!isRecord(rawPayload)) throw new ApiError(422, { code: 'WAIT_EVENT_PAYLOAD_NOT_OBJECT', message: 'payload 必须是 JSON 对象' });
+    const resumed = await resumeWaitToken(tenant, token, rawPayload);
+    return { token: resumed.token, released: true };
   });
 
   app.get('/api/runs/:run_id/cycle', { schema: { operationId: 'get_run_cycle' } }, async (request) => {
