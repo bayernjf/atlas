@@ -5,6 +5,7 @@
 > 本段是本产品唯一活跃待办入口；详细背景见下方原有章节。完成一项改 `[x]`，并在“最近变更 / Recently shipped”留证据。
 > 最近同步：2026-12-24
 > 2026-12-24：**Python 后端迁移代码已收口** —— `backend-ts/` 覆盖 219/219 HTTP operations、语义 schema parity 214/214、DSL golden trace 16 场景、`state_machine` 跨 run 记忆持久化；全量测试 55 files / 173 passed（`b92e19fa`）；Python 代码保留不删、仅作参考/对照/回滚，后续只改 `backend-ts/`（详见 `docs/145`、`docs/147`）。
+> 2026-12-24：**T0-B1 Atlas 接入底座本地验收通过** —— 新增 `backend-ts/scripts/verify_t0b1.ts`＋`npm run verify:t0b1`：隔离 PG 临时库迁移后起真实 HTTP（3021）→ 登录 → `refund-auto` 模板建图/保存变量/compile/publish → run（订单 12345、破损、299）返回 `completed`，`ai_decision-1.decision.action=approve_refund`（`source=rule`）、`tool_call-1.action_status=SUCCESS` 且 `result.status=refunded`、未进入人工审批；`/api/health` `{status:ok,demo_surface:true}`、`/api/ready` 200、`/metrics` 200、`/api/auth/model-hub/status` 200、`/api/models` 200、未认证 `/api/graphs` 401；runs 表 1 条 completed、`/api/runs/:id` 200、`/api/runs` 含该 run、audit_events 2 条；`PORT=3021 npm start`（PG 临时库，PG backend）`/api/health` 200、admin-a 登录 200、`/metrics` 200；`typecheck`、`npm test`（55 files/173 tests）、`parity`、`parity:schema`（214/214）全绿。
 
 <!-- tier0:todos v1 -->
 | id | title | status | priority | owner | next | evidence | updated |
