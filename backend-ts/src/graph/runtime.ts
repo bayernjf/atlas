@@ -286,6 +286,55 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
   const skipNodes = new Set<string>();
   let queue = graph.nodes.filter((n) => !incoming.has(n.id) && !configTargets.has(n.id)).map((n) => n.id);
   if (queue.length === 0 && graph.nodes.length > 0) queue = [graph.nodes[0]!.id];
+  const checkParallelGates = (nodeId: string): string[] => {
+    const joins: string[] = [];
+    for (const st of parallelStates.values()) {
+      if (st.finalized) continue;
+      if (!st.nodeToEntry.has(nodeId)) continue;
+      const outcomes = new Map<string, { settled: boolean; success: boolean; failure: string }>();
+      for (const branch of st.branches) {
+        const region = st.regions.get(branch.target) ?? new Set<string>();
+        const branchTerminals = st.terminals.get(branch.target) ?? [];
+        const settled = branchTerminals.some((t) => outputs[t] !== undefined && !(isRecord(outputs[t]) && outputs[t].skipped));
+        let failure = '';
+        for (const areaNode of region) {
+          const out = outputs[areaNode];
+          if (isRecord(out) && out.skipped) continue;
+          if (isRecord(out) && out.status === 'FAILED') { failure = String(out.error ?? 'FAILED'); break; }
+          if (isRecord(out) && isRecord(out.result) && out.result.status === 'FAILED') { failure = String(out.result.error ?? out.result.message ?? 'FAILED'); break; }
+        }
+        outcomes.set(branch.target, { settled, success: settled && !failure, failure });
+      }
+      const allSettled = [...outcomes.values()].every((o) => o.settled);
+      let overall: string | null = null;
+      if (st.strategy === 'any_success') {
+        const anyOk = [...outcomes.values()].some((o) => o.success);
+        if (anyOk) overall = 'success'; else if (allSettled) overall = 'failed';
+      } else if (allSettled) {
+        overall = st.strategy === 'all_success' && [...outcomes.values()].some((o) => o.failure) ? 'failed' : 'success';
+      }
+      if (overall === null) continue;
+      const branchResults: Array<Record<string, unknown>> = []; const resultMap: Record<string, unknown> = {};
+      for (const branch of st.branches) {
+        const outcome = outcomes.get(branch.target)!;
+        const settledTerminals = (st.terminals.get(branch.target) ?? []).filter((t) => outputs[t] !== undefined);
+        if (settledTerminals.length) resultMap[branch.target] = outputs[settledTerminals[0]!];
+        branchResults.push({ label: branch.label, target: branch.target,
+          status: outcome.failure ? 'failed' : outcome.settled ? 'success' : 'skipped', error: outcome.failure });
+        if (st.strategy === 'any_success' && !outcome.settled) {
+          for (const regionNode of st.regions.get(branch.target) ?? []) skipNodes.add(regionNode);
+        }
+      }
+      const finalOutput = { mode: 'parallel', joinStrategy: st.strategy, status: overall,
+        branches: branchResults, result: resultMap, joinTarget: st.joinTarget };
+      st.finalized = true;
+      outputs[st.nodeId] = finalOutput; context[st.nodeId] = finalOutput;
+      emit({ type: 'node_end', node_id: st.nodeId, node_type: 'parallel', output: finalOutput });
+      trace.push(`${st.nodeId}(parallel): joined (${st.strategy}) ${overall}`);
+      joins.push(st.joinTarget);
+    }
+    return joins;
+  };
   const visitedCount = new Map<string, number>();
   const maxSteps = Math.max(20, graph.nodes.length * 4 + 10);
   let steps = 0;
@@ -582,51 +631,8 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       outputs[node.id] = output;
       trace.push(`${node.id}(${node.type}): executed`);
       emit({ type: 'node_end', node_id: node.id, node_type: node.type, node_name: node.name, output });
-      for (const st of parallelStates.values()) {
-        if (st.finalized) continue;
-        if (!st.nodeToEntry.has(node.id)) continue;
-        const outcomes = new Map<string, { settled: boolean; success: boolean; failure: string }>();
-        for (const branch of st.branches) {
-          const region = st.regions.get(branch.target) ?? new Set<string>();
-          const branchTerminals = st.terminals.get(branch.target) ?? [];
-          const settled = branchTerminals.some((t) => outputs[t] !== undefined && !(isRecord(outputs[t]) && outputs[t].skipped));
-          let failure = '';
-          for (const areaNode of region) {
-            const out = outputs[areaNode];
-            if (isRecord(out) && out.skipped) continue;
-            if (isRecord(out) && out.status === 'FAILED') { failure = String(out.error ?? 'FAILED'); break; }
-            if (isRecord(out) && isRecord(out.result) && out.result.status === 'FAILED') { failure = String(out.result.error ?? out.result.message ?? 'FAILED'); break; }
-          }
-          outcomes.set(branch.target, { settled, success: settled && !failure, failure });
-        }
-        const allSettled = [...outcomes.values()].every((o) => o.settled);
-        let overall: string | null = null;
-        if (st.strategy === 'any_success') {
-          const anyOk = [...outcomes.values()].some((o) => o.success);
-          if (anyOk) overall = 'success'; else if (allSettled) overall = 'failed';
-        } else if (allSettled) {
-          overall = st.strategy === 'all_success' && [...outcomes.values()].some((o) => o.failure) ? 'failed' : 'success';
-        }
-        if (overall === null) continue;
-        const branchResults: Array<Record<string, unknown>> = []; const resultMap: Record<string, unknown> = {};
-        for (const branch of st.branches) {
-          const outcome = outcomes.get(branch.target)!;
-          const settledTerminals = (st.terminals.get(branch.target) ?? []).filter((t) => outputs[t] !== undefined);
-          if (settledTerminals.length) resultMap[branch.target] = outputs[settledTerminals[0]!];
-          branchResults.push({ label: branch.label, target: branch.target,
-            status: outcome.failure ? 'failed' : outcome.settled ? 'success' : 'skipped', error: outcome.failure });
-          if (st.strategy === 'any_success' && !outcome.settled) {
-            for (const regionNode of st.regions.get(branch.target) ?? []) skipNodes.add(regionNode);
-          }
-        }
-        const finalOutput = { mode: 'parallel', joinStrategy: st.strategy, status: overall,
-          branches: branchResults, result: resultMap, joinTarget: st.joinTarget };
-        st.finalized = true;
-        outputs[st.nodeId] = finalOutput; context[st.nodeId] = finalOutput;
-        emit({ type: 'node_end', node_id: st.nodeId, node_type: 'parallel', output: finalOutput });
-        trace.push(`${st.nodeId}(parallel): joined (${st.strategy}) ${overall}`);
-        queue.unshift(st.joinTarget);
-      }
+      const joinTargets = checkParallelGates(node.id);
+      queue.unshift(...joinTargets);
       if (nextIds !== null) {
         queue.unshift(...nextIds);
       } else {
@@ -654,7 +660,13 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         outputs[node.id] = output; context[node.id] = output;
         trace.push(`${node.id}(${node.type}): continued_after_error`);
         emit({ type: 'node_end', node_id: node.id, node_type: node.type, error: message });
-        const next = (outgoing.get(node.id) ?? []).map((e) => e.target);
+        const joinTargets = checkParallelGates(node.id);
+        queue.unshift(...joinTargets);
+        const suppressed = new Set<string>();
+        for (const st of parallelStates.values()) {
+          if (st.nodeToEntry.has(node.id)) suppressed.add(st.joinTarget);
+        }
+        const next = (outgoing.get(node.id) ?? []).map((e) => e.target).filter((t) => !suppressed.has(t));
         if (next.length) queue.unshift(...next);
         continue;
       }

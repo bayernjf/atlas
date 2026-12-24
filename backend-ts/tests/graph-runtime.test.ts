@@ -85,4 +85,67 @@ describe('graph runtime', () => {
     expect((res.outputs['join-1'] as { params_rendered: string }).params_rendered).toBe('{"status":"success"}');
     expect(res.trace.filter((line) => line.startsWith('join-1'))).toHaveLength(1);
   });
+
+  it('marks all_success parallel join failed when a branch node fails', async () => {
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'par-1', type: 'parallel', config: { joinStrategy: 'all_success', joinTarget: 'join-1',
+        branches: [{ label: 'ok', target: 'tool-a' }, { label: 'bad', target: 'tool-b' }] } },
+      { id: 'tool-a', type: 'tool_call', config: { tool: 'noop/a', params: '{}' } },
+      { id: 'tool-b', type: 'tool_call', config: {}, retry: { on_error: 'continue' } },
+      { id: 'join-1', type: 'tool_call', config: { tool: 'noop/join', params: '{"status":"{{par-1.status}}"}' } },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'par-1' },
+      { id: 'e2', source: 'tool-a', target: 'join-1' },
+      { id: 'e3', source: 'tool-b', target: 'join-1' },
+    ] } as never);
+    const res = await executeGraph(graph, {});
+    expect(res.status).toBe('completed');
+    const parallel = res.outputs['par-1'] as { status: string; branches: Array<{ status: string; error: string }> };
+    expect(parallel.status).toBe('failed');
+    expect(parallel.branches.map((b) => b.status)).toEqual(['success', 'failed']);
+    expect(parallel.branches[1]!.error).toContain('tool_call 节点缺少 tool 配置');
+    expect((res.outputs['join-1'] as { params_rendered: string }).params_rendered).toBe('{"status":"failed"}');
+  });
+
+  it('short-circuits unfinished branches under any_success and joins immediately', async () => {
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'par-1', type: 'parallel', config: { joinStrategy: 'any_success', joinTarget: 'join-1',
+        branches: [{ label: 'fast', target: 'tool-a' }, { label: 'slow', target: 'tool-b' }] } },
+      { id: 'tool-a', type: 'tool_call', config: { tool: 'noop/a', params: '{}' } },
+      { id: 'tool-b', type: 'tool_call', config: { tool: 'noop/b', params: '{}' } },
+      { id: 'join-1', type: 'tool_call', config: { tool: 'noop/join', params: '{"status":"{{par-1.status}}"}' } },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'par-1' },
+      { id: 'e2', source: 'tool-a', target: 'join-1' },
+      { id: 'e3', source: 'tool-b', target: 'join-1' },
+    ] } as never);
+    const res = await executeGraph(graph, {});
+    expect(res.status).toBe('completed');
+    const parallel = res.outputs['par-1'] as { status: string; branches: Array<{ status: string }> };
+    expect(parallel.status).toBe('success');
+    expect(parallel.branches.map((b) => b.status)).toEqual(['success', 'skipped']);
+    expect(res.outputs['tool-b']).toBeUndefined();
+    expect(res.trace.filter((line) => line.startsWith('join-1'))).toHaveLength(1);
+  });
+
+  it('joins all_completed when branches settle even with failures', async () => {
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'par-1', type: 'parallel', config: { joinStrategy: 'all_completed', joinTarget: 'join-1',
+        branches: [{ label: 'a', target: 'tool-a' }, { label: 'b', target: 'tool-b' }] } },
+      { id: 'tool-a', type: 'tool_call', config: {} , retry: { on_error: 'continue' } },
+      { id: 'tool-b', type: 'tool_call', config: { tool: 'noop/b', params: '{}' } },
+      { id: 'join-1', type: 'tool_call', config: { tool: 'noop/join', params: '{"status":"{{par-1.status}}"}' } },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'par-1' },
+      { id: 'e2', source: 'tool-a', target: 'join-1' },
+      { id: 'e3', source: 'tool-b', target: 'join-1' },
+    ] } as never);
+    const res = await executeGraph(graph, {});
+    const parallel = res.outputs['par-1'] as { status: string; branches: Array<{ status: string }> };
+    expect(parallel.status).toBe('success');
+    expect(parallel.branches.map((b) => b.status)).toEqual(['failed', 'success']);
+  });
 });
