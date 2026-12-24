@@ -62,4 +62,27 @@ describe('graph runtime', () => {
     expect(loopOut.results.map((r) => r.params_rendered)).toEqual(['a', 'b']);
     expect((res.outputs['done-1'] as { params_rendered: string }).params_rendered).toBe('{"count":2}');
   });
+
+  it('forks parallel branches and joins once with all_success', async () => {
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'par-1', type: 'parallel', config: { joinStrategy: 'all_success', joinTarget: 'join-1',
+        branches: [{ label: 'a', target: 'tool-a' }, { label: 'b', target: 'tool-b' }] } },
+      { id: 'tool-a', type: 'tool_call', config: { tool: 'noop/a', params: '{"branch":"a"}' } },
+      { id: 'tool-b', type: 'tool_call', config: { tool: 'noop/b', params: '{"branch":"b"}' } },
+      { id: 'join-1', type: 'tool_call', config: { tool: 'noop/join', params: '{"status":"{{par-1.status}}"}' } },
+    ], edges: [
+      { id: 'e1', source: 'trigger-1', target: 'par-1' },
+      { id: 'e2', source: 'tool-a', target: 'join-1' },
+      { id: 'e3', source: 'tool-b', target: 'join-1' },
+    ] } as never);
+    const res = await executeGraph(graph, {});
+    expect(res.status).toBe('completed');
+    const parallel = res.outputs['par-1'] as { status: string; branches: Array<{ status: string }>; result: Record<string, unknown> };
+    expect(parallel.status).toBe('success');
+    expect(parallel.branches.map((b) => b.status)).toEqual(['success', 'success']);
+    expect(Object.keys(parallel.result).sort()).toEqual(['tool-a', 'tool-b']);
+    expect((res.outputs['join-1'] as { params_rendered: string }).params_rendered).toBe('{"status":"success"}');
+    expect(res.trace.filter((line) => line.startsWith('join-1'))).toHaveLength(1);
+  });
 });

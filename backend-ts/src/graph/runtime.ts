@@ -271,6 +271,16 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       if (Array.isArray(n.config.branches)) for (const b of n.config.branches) if (isRecord(b) && typeof b.target === 'string') configTargets.add(b.target);
     }
   }
+  interface ParallelState {
+    nodeId: string; joinTarget: string; strategy: string;
+    branches: Array<{ label: string; target: string }>;
+    regions: Map<string, Set<string>>;
+    nodeToEntry: Map<string, string>;
+    terminals: Map<string, string[]>;
+    finalized: boolean;
+  }
+  const parallelStates = new Map<string, ParallelState>();
+  const skipNodes = new Set<string>();
   let queue = graph.nodes.filter((n) => !incoming.has(n.id) && !configTargets.has(n.id)).map((n) => n.id);
   if (queue.length === 0 && graph.nodes.length > 0) queue = [graph.nodes[0]!.id];
   const visitedCount = new Map<string, number>();
@@ -281,6 +291,7 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       return { status: 'failed', outputs, trace, error: `执行步数超过上限 ${maxSteps}` };
     }
     const nodeId = queue.shift()!;
+    if (skipNodes.has(nodeId)) continue;
     const node = byId.get(nodeId);
     if (!node) continue;
     const count = (visitedCount.get(nodeId) ?? 0) + 1;
@@ -453,9 +464,33 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         output = isRecord(parsed) ? parsed : { result: parsed };
         context[node.id] = output;
       } else if (node.type === 'parallel') {
-        const branches = Array.isArray((node.config as Record<string, unknown>).branches) ? (node.config as Record<string, unknown>).branches as unknown[] : [];
-        output = { status: 'completed', branches, results: [] };
+        const rawBranches = Array.isArray(node.config.branches) ? node.config.branches as Array<Record<string, unknown>> : [];
+        const branches = rawBranches.filter(isRecord).map((b) => ({ label: String(b.label ?? ''), target: String(b.target ?? '') }));
+        const joinTarget = String(node.config.joinTarget ?? '');
+        const strategy = String(node.config.joinStrategy ?? 'all_success');
+        if (!joinTarget || branches.length < 2) throw new Error('parallel 节点缺少 joinTarget 或 branches');
+        const bfs = (start: string): Set<string> => {
+          const seen = new Set<string>(); const stack = [start];
+          while (stack.length) {
+            const current = stack.pop()!;
+            if (seen.has(current) || current === node.id || current === joinTarget) continue;
+            seen.add(current);
+            for (const edge of outgoing.get(current) ?? []) stack.push(edge.target);
+          }
+          return seen;
+        };
+        const regions = new Map<string, Set<string>>(); const nodeToEntry = new Map<string, string>(); const terminals = new Map<string, string[]>();
+        for (const branch of branches) {
+          const region = bfs(branch.target); regions.set(branch.target, region);
+          for (const id of region) nodeToEntry.set(id, branch.target);
+          terminals.set(branch.target, [...region].filter((id) => (outgoing.get(id) ?? []).some((e) => e.target === joinTarget)));
+        }
+        parallelStates.set(node.id, { nodeId: node.id, joinTarget, strategy, branches, regions, nodeToEntry, terminals, finalized: false });
+        output = { mode: 'parallel', joinStrategy: strategy, status: 'running',
+          branches: branches.map((b) => ({ label: b.label, target: b.target, status: 'running', error: '' })),
+          result: {}, joinTarget };
         context[node.id] = output;
+        nextIds = branches.map((b) => b.target);
       } else if (node.type === 'loop') {
         const previous = isRecord(outputs[node.id]) ? outputs[node.id] as Record<string, unknown> : {};
         if (node.config.mode === 'foreach') {
@@ -544,10 +579,59 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       outputs[node.id] = output;
       trace.push(`${node.id}(${node.type}): executed`);
       emit({ type: 'node_end', node_id: node.id, node_type: node.type, node_name: node.name, output });
+      for (const st of parallelStates.values()) {
+        if (st.finalized) continue;
+        if (!st.nodeToEntry.has(node.id)) continue;
+        const outcomes = new Map<string, { settled: boolean; success: boolean; failure: string }>();
+        for (const branch of st.branches) {
+          const region = st.regions.get(branch.target) ?? new Set<string>();
+          const branchTerminals = st.terminals.get(branch.target) ?? [];
+          const settled = branchTerminals.some((t) => outputs[t] !== undefined && !(isRecord(outputs[t]) && outputs[t].skipped));
+          let failure = '';
+          for (const areaNode of region) {
+            const out = outputs[areaNode];
+            if (isRecord(out) && out.skipped) continue;
+            if (isRecord(out) && out.status === 'FAILED') { failure = String(out.error ?? 'FAILED'); break; }
+            if (isRecord(out) && isRecord(out.result) && out.result.status === 'FAILED') { failure = String(out.result.error ?? out.result.message ?? 'FAILED'); break; }
+          }
+          outcomes.set(branch.target, { settled, success: settled && !failure, failure });
+        }
+        const allSettled = [...outcomes.values()].every((o) => o.settled);
+        let overall: string | null = null;
+        if (st.strategy === 'any_success') {
+          const anyOk = [...outcomes.values()].some((o) => o.success);
+          if (anyOk) overall = 'success'; else if (allSettled) overall = 'failed';
+        } else if (allSettled) {
+          overall = st.strategy === 'all_success' && [...outcomes.values()].some((o) => o.failure) ? 'failed' : 'success';
+        }
+        if (overall === null) continue;
+        const branchResults: Array<Record<string, unknown>> = []; const resultMap: Record<string, unknown> = {};
+        for (const branch of st.branches) {
+          const outcome = outcomes.get(branch.target)!;
+          const settledTerminals = (st.terminals.get(branch.target) ?? []).filter((t) => outputs[t] !== undefined);
+          if (settledTerminals.length) resultMap[branch.target] = outputs[settledTerminals[0]!];
+          branchResults.push({ label: branch.label, target: branch.target,
+            status: outcome.failure ? 'failed' : outcome.settled ? 'success' : 'skipped', error: outcome.failure });
+          if (st.strategy === 'any_success' && !outcome.settled) {
+            for (const regionNode of st.regions.get(branch.target) ?? []) skipNodes.add(regionNode);
+          }
+        }
+        const finalOutput = { mode: 'parallel', joinStrategy: st.strategy, status: overall,
+          branches: branchResults, result: resultMap, joinTarget: st.joinTarget };
+        st.finalized = true;
+        outputs[st.nodeId] = finalOutput; context[st.nodeId] = finalOutput;
+        emit({ type: 'node_end', node_id: st.nodeId, node_type: 'parallel', output: finalOutput });
+        trace.push(`${st.nodeId}(parallel): joined (${st.strategy}) ${overall}`);
+        queue.unshift(st.joinTarget);
+      }
       if (nextIds !== null) {
         queue.unshift(...nextIds);
       } else {
-        const next = (outgoing.get(node.id) ?? []).map((e) => e.target);
+        const suppressed = new Set<string>();
+        for (const st of parallelStates.values()) {
+          if (st.nodeToEntry.has(node.id)) suppressed.add(st.joinTarget);
+        }
+        const next = (outgoing.get(node.id) ?? []).map((e) => e.target).filter((t) => !suppressed.has(t));
         if (next.length) queue.unshift(...next);
       }
     } catch (error) {
