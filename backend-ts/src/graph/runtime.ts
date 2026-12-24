@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { HttpApiError, executeHttpRequest } from '../httpapi/service.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
 import type { GraphDefinition } from './store.js';
@@ -418,11 +419,20 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         if (!toolName) throw new Error('tool_call 节点缺少 tool 配置');
         let result: Record<string, unknown> = { status: options.shadow ? 'SIMULATED' : 'SIMULATED', tool: toolName };
         let actionStatus: string | undefined;
-        if (!options.shadow && toolName === 'message/send') {
+        if (!options.shadow && (toolName === 'message/send' || toolName === 'http/request')) {
           const fail = (code: string, message: string): void => {
             result = { status: 'FAILED', code, message };
             actionStatus = 'FAILED';
           };
+          if (toolName === 'http/request') {
+            try {
+              result = await executeHttpRequest(params);
+              actionStatus = 'SUCCESS';
+            } catch (error) {
+              if (error instanceof HttpApiError) fail(error.code, error.message);
+              else fail('HTTP_CONNECT_ERROR', error instanceof Error ? error.message : String(error));
+            }
+          } else {
           let paramsObj: unknown;
           try {
             paramsObj = typeof params === 'string' ? (params.trim() ? JSON.parse(params) : {}) : params;
@@ -446,6 +456,7 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
               result = { id: randomUUID(), channel, to, subject, body, sent_at: new Date().toISOString(), delivered: 'in_process' };
               actionStatus = 'SUCCESS';
             }
+          }
           }
         } else if (toolName.includes('/')) {
           const [, cap] = toolName.split('/', 2);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateExpression, executeGraph, parseGraphDefinition } from '../src/graph/runtime.js';
 
 const refundGraph = parseGraphDefinition({
@@ -167,5 +167,45 @@ describe('graph runtime', () => {
     const badEmail = await executeGraph(make('{"channel":"email","to":["ops"],"subject":"s","body":"b"}'), {});
     expect(badEmail.outputs['msg-1']).toMatchObject({ action_status: 'FAILED',
       result: { status: 'FAILED', code: 'MESSAGE_EMAIL_ADDRESS_INVALID' } });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('executes http/request through egress guard, JSON body and header redaction', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 201, headers: { 'content-type': 'application/json', 'set-cookie': 'sid=secret', 'x-trace': 't1' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'http-1', type: 'tool_call', config: { tool: 'http/request',
+        params: '{"method":"post","url":"http://93.184.216.34/orders","headers":{"Authorization":"Bearer x"},"body":{"id":1}}' } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'http-1' }] } as never);
+    const res = await executeGraph(graph, {});
+    const out = res.outputs['http-1'] as { action_status: string; result: Record<string, unknown> };
+    expect(out.action_status).toBe('SUCCESS');
+    expect(out.result).toMatchObject({ status: 201, body: { ok: true } });
+    const headers = out.result.headers as Record<string, string>;
+    expect(headers['set-cookie']).toBe('***');
+    expect(headers['x-trace']).toBe('t1');
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe('http://93.184.216.34/orders');
+    expect(call[1].method).toBe('POST');
+    expect(call[1].redirect).toBe('manual');
+    expect(call[1].body).toBe('{"id":1}');
+    expect((call[1].headers as Record<string, string>).Authorization).toBe('Bearer x');
+  });
+
+  it('fails http/request on SSRF targets before calling fetch', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const graph = parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'http-1', type: 'tool_call', config: { tool: 'http/request', params: '{"url":"http://127.0.0.1/admin"}' } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'http-1' }] } as never);
+    const res = await executeGraph(graph, {});
+    expect(res.outputs['http-1']).toMatchObject({ action_status: 'FAILED',
+      result: { status: 'FAILED', code: 'EGRESS_DENIED' } });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
