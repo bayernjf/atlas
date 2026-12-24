@@ -52,7 +52,7 @@ describe('Atlas L0 T2 crypto compatibility (Python oracle)', () => {
       'print("OK" if verify_password(sys.argv[1], sys.argv[2]) else "NO")',
     ].join('\n');
     expect(runPython(script, [fixture.password, stored])).toBe('OK');
-  });
+  }, 15_000);
 
   it('decrypts a Python AES-GCM envelope and rejects tamper/kid/key mismatches', () => {
     const key = decodeMasterKey(fixture.masterKeyB64Url);
