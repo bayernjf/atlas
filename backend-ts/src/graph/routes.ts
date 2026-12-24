@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { notifyApprovalPending } from '../approvals/notifications.js';
 
 import { ApiError } from '../errors.js';
 import { PgGraphStore } from './store.js';
@@ -379,6 +380,14 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
             }), new Date().toISOString()],
         );
       } catch { /* 中断帧写入失败不吞掉挂起结果 */ }
+      if (result.suspended.kind.startsWith('approval')) {
+        await notifyApprovalPending({
+          tenant, graphId, nodeId: result.suspended.nodeId, token: result.suspended.resumeToken,
+          summary: result.suspended.summary ?? '', approver: result.suspended.approver ?? '',
+          timeoutSeconds: result.suspended.timeoutSeconds ?? 0,
+          recipients: result.suspended.notifyRecipients ?? [],
+        });
+      }
     }
     const response = {
       id: options.shadow ? runId : graphId, run_id: runId, status: result.status,

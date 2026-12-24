@@ -8,6 +8,7 @@ import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
 import { CARDS } from '../cards/catalog.js';
 import { CardRenderError, mapActionOutput, renderCard } from '../cards/render.js';
 import { EmailTokenError, verifyEmailToken } from './email_token.js';
+import { notifyApprovalDecided, notifyApprovalPending } from './notifications.js';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -123,6 +124,8 @@ export function registerApprovalRoutes(app: FastifyInstance, pool: Pool, deps: A
     const payloadRaw = row.payload;
     const payload = typeof payloadRaw === 'string' ? JSON.parse(payloadRaw) as Record<string, unknown> : (payloadRaw as Record<string, unknown> ?? {});
     const approver = typeof payload.approver === 'string' ? payload.approver : '';
+    const notifyRecipients = Array.isArray(payload.notifyRecipients)
+      ? payload.notifyRecipients.map((r) => String(r)).filter(Boolean) : [];
     if (resolvedBy === 'human' && approver) {
       const assigned = approver.startsWith('user:') ? actor === approver.slice(5) : false;
       if (!assigned) throw new ApiError(403, { code: 'APPROVAL_NOT_ASSIGNED', message: '该审批仅限指定审批人处理' });
@@ -183,6 +186,10 @@ export function registerApprovalRoutes(app: FastifyInstance, pool: Pool, deps: A
           cardId || null, String(row.created_at ?? nowIso), nowIso],
       );
     } catch { /* 历史写入失败不影响续跑结果 */ }
+    await notifyApprovalDecided({
+      graphId, nodeId: String(row.node_id), summary, decision, resolvedBy,
+      comment: comment ?? '', recipients: notifyRecipients,
+    });
     if (res.status === 'suspended' && res.suspended) {
       try {
         await pool.query(
@@ -195,6 +202,14 @@ export function registerApprovalRoutes(app: FastifyInstance, pool: Pool, deps: A
               cardContext: res.suspended.cardContext ?? {} }), nowIso],
         );
       } catch { /* ignore */ }
+      if (res.suspended.kind.startsWith('approval')) {
+        await notifyApprovalPending({
+          tenant, graphId, nodeId: res.suspended.nodeId, token: res.suspended.resumeToken,
+          summary: res.suspended.summary ?? '', approver: res.suspended.approver ?? '',
+          timeoutSeconds: res.suspended.timeoutSeconds ?? 0,
+          recipients: res.suspended.notifyRecipients ?? [],
+        });
+      }
     }
     return { token, decision, status: res.status, runId: String(row.run_id), outputs: res.outputs, trace: res.trace };
   };
