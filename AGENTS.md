@@ -2,6 +2,12 @@
 
 Atlas 项目的 AI 协作规范。**接手先读 [handoff.md](handoff.md)（状态 + 待办 + 文档索引），写任何代码前读本文件**——尤其是「文档治理」与「技术约束」两条，这是本项目最常被违反的约定。
 
+## 后端迭代归属（owner 2026-12-24 决策，必须遵守）
+
+- Python 后端代码（`src/atlas/`、`tests/`）**保留不删**，后续也不计划删除；仅作为参考、行为对照 oracle 与必要时回滚路径。
+- Python 后端**不再承担后续产品需求与功能迭代**，不再向 Python 侧新增功能或做维护性功能修改。
+- 后续所有新功能、修复、产品迭代和验收**只在 TypeScript 的 `backend-ts/` 进行**；方案文档以 `docs/145-Python后端迁移TypeScript方案-2026-12-22.md` 为准。
+
 ## 本地容器运行时（macOS）
 
 本机 macOS 开发只用 OrbStack，不再使用 Docker Desktop。`docker` / `docker compose`

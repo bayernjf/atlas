@@ -4,7 +4,8 @@
 > 范围：`atlas` 后端 Python（`src/atlas/`、`tests/`）→ TypeScript/Node；`frontend/` 不改写。
 > 关联：姊妹方案见 loom 仓 `docs/34_Python后端迁移TypeScript方案-2026-12-22.md`；配套 spike 实施方案见本仓 `docs/146-S0技术验证spike实施方案-2026-12-22.md`；组合级待办 `T0-PY` 见 bayjf 仓 `docs/tier0/handoff.md`。
 > 排序约束（owner 2026-12-22）：atlas / loom 完成去 Python 前**不得迭代其他任务**（含 Tier 0 第三部分 MVP 接入）；**Loom L0 → Atlas S0 是下一项工作**。本约束取代此前「排在第三部分之后 / 时机待拍板 / 本迁移不是前置条件」的口径。
-> 决策原则：先兼容、后替换；一次只迁移一个垂直切片；迁移期间不夹带新功能、不顺手处理 `docs/14` / `docs/126` / A-xx 待办；**验收终点是彻底去 Python，「半迁移」不是合法终点**。
+> 决策原则：先兼容、后替换；一次只迁移一个垂直切片；迁移期间不夹带新功能、不顺手处理 `docs/14` / `docs/126` / A-xx 待办；**验收终点是 `backend-ts` 独立承担运行与后续产品迭代，「半迁移」不是合法终点**。
+> owner 决策（2026-12-24）：**Python 后端代码保留不删（后续也不计划删除），作为参考、对照 oracle 与必要时回滚路径；Python 不再承担后续产品需求与功能迭代，后续新功能/修复/验收只改 `backend-ts/`。** 因此 S6 只切运行与 CI，不再要求删除 Python 源码。
 
 ## 1. 结论先行
 
