@@ -1,9 +1,32 @@
+import { readFileSync } from 'node:fs';
+
 import type { FastifyInstance, RouteOptions } from 'fastify';
 import { jsonSchemaTransform } from 'fastify-type-provider-zod';
 
 import { demoSurfaceEnabled } from './iam/accounts.js';
 
 export const OPENAPI_SURFACE = new Set(['/docs', '/docs/oauth2-redirect', '/redoc', '/openapi.json']);
+
+interface SemanticOperationContract {
+  parameters?: unknown;
+  requestBody?: unknown;
+  responses?: unknown;
+}
+interface SemanticContract {
+  components?: { schemas?: Record<string, unknown> };
+  operations: Record<string, SemanticOperationContract>;
+}
+
+let cachedSemanticContract: SemanticContract | null = null;
+function semanticContract(): SemanticContract {
+  if (cachedSemanticContract === null) {
+    cachedSemanticContract = JSON.parse(
+      readFileSync(new URL('./openapi_semantic_contract.json', import.meta.url), 'utf8'),
+    ) as SemanticContract;
+  }
+  return cachedSemanticContract;
+}
+
 
 export interface RecordedRoute {
   method: string;
@@ -35,6 +58,7 @@ function operationId(method: string, path: string): string {
 }
 
 function buildDocument(routes: RecordedRoute[]): Record<string, unknown> {
+  const contract = semanticContract();
   const document: Record<string, unknown> = {
     openapi: '3.1.0',
     info: { title: 'Atlas API', version: '0.1.0' },
@@ -43,6 +67,7 @@ function buildDocument(routes: RecordedRoute[]): Record<string, unknown> {
         bearerAuth: { type: 'http', scheme: 'bearer' },
         sessionCookie: { type: 'apiKey', in: 'cookie', name: 'atlas_session' },
       },
+      schemas: contract.components?.schemas ?? {},
     },
     paths: {} as Record<string, Record<string, unknown>>,
   };
@@ -90,6 +115,15 @@ function buildDocument(routes: RecordedRoute[]): Record<string, unknown> {
           operation.responses = response;
         }
       }
+    }
+    const contractOp = contract.operations[`${route.method.toUpperCase()} ${route.path}`]
+      ?? contract.operations[`${route.method.toUpperCase()} ${route.path.replace(/\{([^}:]+):path\}/g, '{$1}')}`];
+    if (contractOp) {
+      if (contractOp.parameters !== undefined) operation.parameters = contractOp.parameters;
+      else delete operation.parameters;
+      if (contractOp.requestBody !== undefined) operation.requestBody = contractOp.requestBody;
+      else delete operation.requestBody;
+      if (contractOp.responses !== undefined) operation.responses = contractOp.responses;
     }
     paths[route.path] ??= {};
     paths[route.path]![route.method.toLowerCase()] = operation;

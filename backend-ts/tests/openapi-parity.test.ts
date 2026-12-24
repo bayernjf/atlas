@@ -50,6 +50,39 @@ describe('OpenAPI generation and Python snapshot parity', () => {
     }
   });
 
+  it('applies the Python semantic schema contract to the generated document', async () => {
+    const built = buildApp({ config: { databaseUrl: 'postgresql://unused', apiToken: '', metricsToken: '' } });
+    try {
+      const doc = (await built.app.inject({ method: 'GET', url: '/openapi.json' })).json() as {
+        components: { schemas: Record<string, unknown> };
+        paths: Record<string, Record<string, Record<string, unknown>>>;
+      };
+      expect(Object.keys(doc.components.schemas)).toHaveLength(61);
+      expect(doc.components.schemas.LoginRequest).toBeTruthy();
+      expect(doc.components.schemas.UpdateUserRequest).toBeTruthy();
+      expect(doc.paths['/api/auth/login']?.post).toMatchObject({
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/LoginRequest' } } } },
+        responses: {
+          200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/LoginResponse' } } } },
+          422: { content: { 'application/json': { schema: { $ref: '#/components/schemas/HTTPValidationError' } } } },
+        },
+      });
+      expect(doc.paths['/api/users/{username}']?.patch).toMatchObject({
+        parameters: [{ in: 'path', name: 'username', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/UpdateUserRequest' } } } },
+      });
+      expect(doc.paths['/api/channels/{binding_id}/remote-webhooks/{topic:path}']?.delete).toMatchObject({
+        parameters: [
+          { in: 'path', name: 'binding_id', required: true },
+          { in: 'path', name: 'topic', required: true },
+        ],
+      });
+    } finally {
+      await built.app.close();
+      await built.db.destroy();
+    }
+  });
+
   it('reports route parity against the Python api_surface_snapshot with unknown=0', () => {
     const built = buildApp({ config: { databaseUrl: 'postgresql://unused', apiToken: '', metricsToken: '' } });
     try {
