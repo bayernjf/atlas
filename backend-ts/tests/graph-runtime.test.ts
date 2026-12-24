@@ -208,4 +208,24 @@ describe('graph runtime', () => {
       result: { status: 'FAILED', code: 'EGRESS_DENIED' } });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('executes database/query and database/execute against demo sqlite with binding and guards', async () => {
+    const make = (tool: string, params: string) => parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'db-1', type: 'tool_call', config: { tool, params } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'db-1' }] } as never);
+    const query = await executeGraph(make('database/query', '{"sql":"SELECT order_id, amount FROM orders WHERE amount > :min ORDER BY amount DESC","params":{"min":1000},"limit":10}'), {});
+    const q = query.outputs['db-1'] as { action_status: string; result: Record<string, unknown> };
+    expect(q.action_status).toBe('SUCCESS');
+    expect(q.result).toMatchObject({ columns: ['order_id', 'amount'], rows: [{ order_id: '12346', amount: 5000 }], row_count: 1, truncated: false });
+
+    const smallLimit = await executeGraph(make('database/query', '{"sql":"SELECT order_id FROM orders ORDER BY amount DESC","limit":1}'), {});
+    expect((smallLimit.outputs['db-1'] as { result: Record<string, unknown> }).result).toMatchObject({ row_count: 1, truncated: true });
+
+    const write = await executeGraph(make('database/execute', '{"sql":"UPDATE orders SET status = :status WHERE order_id = :id","params":{"status":"refunded","id":"12345"}}'), {});
+    expect(write.outputs['db-1']).toMatchObject({ action_status: 'SUCCESS', result: { rowcount: 1 } });
+
+    const blocked = await executeGraph(make('database/query', '{"sql":"DELETE FROM orders WHERE order_id = :id","params":{"id":"12345"}}'), {});
+    expect(blocked.outputs['db-1']).toMatchObject({ action_status: 'FAILED', result: { status: 'FAILED', code: 'DB_SQL_NOT_READ_ONLY' } });
+  });
 });

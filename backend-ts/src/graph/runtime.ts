@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { DatabaseAdapterError, databaseExecute, databaseQuery } from '../database/service.js';
 import { HttpApiError, executeHttpRequest } from '../httpapi/service.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
@@ -419,12 +420,20 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         if (!toolName) throw new Error('tool_call 节点缺少 tool 配置');
         let result: Record<string, unknown> = { status: options.shadow ? 'SIMULATED' : 'SIMULATED', tool: toolName };
         let actionStatus: string | undefined;
-        if (!options.shadow && (toolName === 'message/send' || toolName === 'http/request')) {
+        if (!options.shadow && ['message/send', 'http/request', 'database/query', 'database/execute'].includes(toolName)) {
           const fail = (code: string, message: string): void => {
             result = { status: 'FAILED', code, message };
             actionStatus = 'FAILED';
           };
-          if (toolName === 'http/request') {
+          if (toolName === 'database/query' || toolName === 'database/execute') {
+            try {
+              result = toolName === 'database/query' ? await databaseQuery(params) : await databaseExecute(params);
+              actionStatus = 'SUCCESS';
+            } catch (error) {
+              if (error instanceof DatabaseAdapterError) fail(error.code, error.message);
+              else fail('DB_SQL_ERROR', error instanceof Error ? error.message : String(error));
+            }
+          } else if (toolName === 'http/request') {
             try {
               result = await executeHttpRequest(params);
               actionStatus = 'SUCCESS';
