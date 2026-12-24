@@ -6,6 +6,7 @@ import { diffGraph, diffSummary } from './diff.js';
 import { subgraphUpgradePlan, splitGraphRef } from './upgrades.js';
 import { executeGraph, parseGraphDefinition, type RuntimeGraph } from './runtime.js';
 import { publishGraphDraft, runReleaseGate as runReleaseGateShared } from './operations.js';
+import { debugBroker, type BreakpointSpec } from '../debug/broker.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import {
   getReleaseReport, listAllReleaseReports, listGraphReleaseReports, reportToCsv,
@@ -15,6 +16,10 @@ import type { Pool } from 'pg';
 export interface GraphRouteDeps {
   /** 与 app.ts 内联 graphs 路由同一 actor 解析链：principal（含改密门）→ bearer token 回退。 */
   resolveActor(request: FastifyRequest, needOperate: boolean): Promise<{ tenant: string; actor: string }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function queryValue(request: FastifyRequest, name: string): unknown {
@@ -228,7 +233,53 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
     throw new ApiError(404, `Graph 版本不存在：${graphId}@${version}`);
   };
 
-  const runner = async (request: FastifyRequest, options: { shadow: boolean; stream: boolean }) => {
+  const validateDebugRequest = (rawGraph: RuntimeGraph, debugRaw: unknown): BreakpointSpec[] => {
+    if (!isRecord(debugRaw)) throw new ApiError(422, 'debug 必须为对象：{breakpoints: [...]}');
+    const rawPoints = debugRaw.breakpoints ?? [];
+    if (!Array.isArray(rawPoints)) throw new ApiError(422, 'debug.breakpoints 必须为数组');
+    if (rawGraph.nodes.some((n) => n.type === 'wait' && String(n.config.waitType ?? '') === 'event')) {
+      throw new ApiError(422, '事件等待不支持单步调试');
+    }
+    const nodeIds = new Set(rawGraph.nodes.map((n) => n.id));
+    const errors: string[] = []; const normalized: BreakpointSpec[] = [];
+    rawPoints.forEach((point, index) => {
+      if (!isRecord(point) || typeof point.node_id !== 'string') { errors.push(`第 ${index + 1} 个断点缺少 node_id 字符串`); return; }
+      const nodeId = point.node_id;
+      if (!nodeIds.has(nodeId)) errors.push(`断点节点不存在：${nodeId}`);
+      const expression = point.expression;
+      if (expression !== undefined && expression !== null) {
+        if (typeof expression !== 'string') { errors.push(`断点 ${nodeId} 的 expression 必须为字符串`); return; }
+        if (expression.trim()) {
+          let depth = 0; let inSingle = false; let inDouble = false;
+          for (const ch of expression) {
+            if (ch === "'" && !inDouble) inSingle = !inSingle;
+            else if (ch === '"' && !inSingle) inDouble = !inDouble;
+            else if (!inSingle && !inDouble && ch === '(') depth += 1;
+            else if (!inSingle && !inDouble && ch === ')') depth -= 1;
+            if (depth < 0) break;
+          }
+          if (depth !== 0 || inSingle || inDouble) errors.push(`断点 ${nodeId} 表达式：括号或引号不匹配`);
+        }
+      }
+      const hitCount = point.hitCount;
+      if (hitCount !== undefined && hitCount !== null && (typeof hitCount !== 'number' || !Number.isInteger(hitCount) || hitCount < 1)) {
+        errors.push(`断点 ${nodeId} 的 hitCount 必须为正整数`);
+      }
+      const logMessage = point.logMessage;
+      if (logMessage !== undefined && logMessage !== null && typeof logMessage !== 'string') errors.push(`断点 ${nodeId} 的 logMessage 必须为字符串`);
+      const onException = point.onException ?? false;
+      if (typeof onException !== 'boolean') errors.push(`断点 ${nodeId} 的 onException 必须为布尔值`);
+      normalized.push({ nodeId,
+        expression: typeof expression === 'string' && expression.trim() ? expression : null,
+        hitCount: typeof hitCount === 'number' && Number.isInteger(hitCount) && hitCount > 0 ? hitCount : null,
+        logMessage: typeof logMessage === 'string' && logMessage.trim() ? logMessage : null,
+        onException: onException === true });
+    });
+    if (errors.length) throw new ApiError(422, errors.join('；'));
+    return normalized;
+  };
+
+  const runner = async (request: FastifyRequest, reply: FastifyReply, options: { shadow: boolean; stream: boolean }) => {
     const { tenant } = await deps.resolveActor(request, true);
     const { graph_id: graphId } = request.params as { graph_id: string };
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>;
@@ -255,6 +306,14 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
       ? body.event as Record<string, unknown> : {};
     const runId = `run-${randomUUID()}`;
     const startedAt = new Date().toISOString();
+    let debugSession: ReturnType<typeof debugBroker.create> | null = null;
+    if (options.stream && body.debug !== undefined && body.debug !== null) {
+      const breakpoints = validateDebugRequest(parsed, body.debug);
+      const stream = reply.raw as unknown as NodeJS.WritableStream;
+      debugSession = debugBroker.create(tenant, graphId, breakpoints, (evt) => {
+        stream.write(`event: ${String(evt.type ?? 'message')}\ndata: ${JSON.stringify(evt)}\n\n`);
+      });
+    }
     const resolveGraph = async (ref: string): Promise<RuntimeGraph | null> => {
       const [refId, refVersion] = splitGraphRef(ref);
       if (refId === null) return null;
@@ -263,17 +322,23 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
       if (subRaw === null) return null;
       return parseGraphDefinition(subRaw as never);
     };
+    if (options.stream) {
+      const raw = reply.raw as unknown as { writeHead: (code: number, headers: Record<string, string>) => void } & NodeJS.WritableStream;
+      raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      raw.write(': stream-open\n\n');
+    }
     const emit = async (evt: Record<string, unknown>) => {
       if (!options.stream) return;
-      const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
+      const stream = reply.raw as unknown as NodeJS.WritableStream;
       stream.write(`data: ${JSON.stringify(evt)}\n\n`);
     };
     const result = await executeGraph(parsed, {
       inputs, event, shadow: options.shadow, resolveGraph,
+      ...(debugSession ? { debug: { beforeNode: (node, context, outputs) => debugSession!.beforeNode(node, context, outputs) } } : {}),
       emit: (evt) => { void emit(evt); },
     });
     const rngSeed = randomInt(1, 2147483647);
-    if (!options.shadow) {
+    if (!options.shadow && !debugSession) {
       try {
         await pool.query(
           `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace)
@@ -318,28 +383,28 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
       error: result.error,
     };
     if (options.stream) {
-      const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
-      stream.write(`data: ${JSON.stringify({ type: 'run_end', ...response })}\n\n`);
+      const stream = reply.raw as unknown as NodeJS.WritableStream;
+      if (result.status !== 'stopped') stream.write(`data: ${JSON.stringify({ type: 'run_end', ...response })}\n\n`);
       stream.end();
       return { streamed: true };
     }
     return response;
   };
-  app.post('/api/graphs/:graph_id/run', { schema: { operationId: 'run_saved_graph' } }, async (request, reply) => runner(request, { shadow: false, stream: false }) as never);
+  app.post('/api/graphs/:graph_id/run', { schema: { operationId: 'run_saved_graph' } }, async (request, reply) => runner(request, reply, { shadow: false, stream: false }) as never);
   app.post('/api/graphs/:graph_id/run/stream', { schema: { operationId: 'run_saved_graph_stream' } }, async (request, reply) => {
-    reply.header('content-type', 'text/event-stream').header('cache-control', 'no-cache');
-    const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
-    stream.write(': stream-open\n\n');
     try {
-      await runner(request, { shadow: false, stream: true });
+      await runner(request, reply, { shadow: false, stream: true });
     } catch (error) {
-      if (error instanceof ApiError) stream.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
-      stream.end();
+      if (error instanceof ApiError && !reply.raw.headersSent) {
+        return reply.code(error.statusCode).send({ detail: error.detail });
+      }
+      if (error instanceof ApiError) reply.raw.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
+      reply.raw.end();
     }
     return reply;
   });
-  app.post('/api/graphs/:graph_id/shadow-runs', { schema: { operationId: 'create_shadow_run' }, statusCode: 201 } as never, async (request) => {
-    const result = await runner(request, { shadow: true, stream: false }) as Record<string, unknown>;
+  app.post('/api/graphs/:graph_id/shadow-runs', { schema: { operationId: 'create_shadow_run' }, statusCode: 201 } as never, async (request, reply) => {
+    const result = await runner(request, reply, { shadow: true, stream: false }) as Record<string, unknown>;
     // 影子运行沉淀到 shadow_runs（不写 runs / 告警 / 灰度）
     const { tenant } = await deps.resolveActor(request, true);
     const { graph_id: graphId } = request.params as { graph_id: string };
@@ -363,12 +428,12 @@ export function registerGraphRoutes(app: FastifyInstance, pool: Pool, deps: Grap
     return result;
   });
   app.post('/api/graphs/:graph_id/shadow-runs/stream', { schema: { operationId: 'create_shadow_run_stream' } }, async (request, reply) => {
-    reply.header('content-type', 'text/event-stream').header('cache-control', 'no-cache');
-    const stream = (request as unknown as { raw: NodeJS.WritableStream }).raw;
-    stream.write(': stream-open\n\n');
-    try { await runner(request, { shadow: true, stream: true }); } catch (error) {
-      if (error instanceof ApiError) stream.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
-      stream.end();
+    try { await runner(request, reply, { shadow: true, stream: true }); } catch (error) {
+      if (error instanceof ApiError && !reply.raw.headersSent) {
+        return reply.code(error.statusCode).send({ detail: error.detail });
+      }
+      if (error instanceof ApiError) reply.raw.write(`data: ${JSON.stringify({ type: 'error', status: error.statusCode, detail: error.detail ?? error.message })}\n\n`);
+      reply.raw.end();
     }
     return reply;
   });

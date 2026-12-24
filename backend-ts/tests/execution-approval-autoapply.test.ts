@@ -134,4 +134,65 @@ describe('Approval card/email continuation and reflection autoapply (real PG16)'
     expect(runRow.rows[0].outputs['wait-1']).toMatchObject({ status: 'completed', payload: { paid: true } });
     expect((await built.app.inject({ method: 'POST', url: `/api/waits/${item.token}/signal`, headers: operatorA, payload: { payload: {} } })).statusCode).toBe(409);
   });
+
+  it('pauses streaming runs at debugger breakpoints, resumes with globals override and stops cleanly', async () => {
+    const graph = { version: 1, variables: [{ name: 'approval_limit', value: '500' }], nodes: [
+      { id: 'trigger-1', type: 'trigger', name: '触发', config: {} },
+      { id: 'ai-1', type: 'ai_decision', name: '决策', config: { promptTemplate: '限额={{global.approval_limit}}' } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'ai-1' }] };
+    await pool.query(`INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at) VALUES ('g-debug','t1',$1::jsonb,2,now()::text)`, [JSON.stringify(graph)]);
+
+    const bad = await built.app.inject({ method: 'POST', url: '/api/graphs/g-debug/run/stream', headers: operatorA,
+      payload: { debug: { breakpoints: [{ node_id: 'missing' }, { node_id: 'ai-1', hitCount: 0 }] } } });
+    expect(bad.statusCode).toBe(422);
+    expect(String(bad.body)).toContain('断点节点不存在：missing');
+    expect(String(bad.body)).toContain('hitCount 必须为正整数');
+
+    const streamPromise = built.app.inject({ method: 'POST', url: '/api/graphs/g-debug/run/stream', headers: operatorA,
+      payload: { event: { payload: { reason: '破损', amount: 100 } }, debug: { breakpoints: [{ node_id: 'ai-1' }] } } });
+    const waitForPause = async (expectedNode: string) => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const list = await built.app.inject({ method: 'GET', url: '/api/debug', headers: viewerA });
+        const item = list.json().items.find((i: { graph_id: string; node_id: string }) => i.graph_id === 'g-debug' && i.node_id === expectedNode);
+        if (item) return item as { token: string; reason: string; node_type: string };
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`debug pause not found for ${expectedNode}`);
+    };
+
+    const first = await waitForPause('trigger-1');
+    expect(first).toMatchObject({ reason: 'step', node_type: 'trigger' });
+    expect((await built.app.inject({ method: 'POST', url: '/api/debug/nope/resume', headers: operatorA, payload: { action: 'step' } })).statusCode).toBe(404);
+    expect((await built.app.inject({ method: 'POST', url: `/api/debug/${first.token}/resume`, headers: operatorA, payload: { action: 'bad' } })).statusCode).toBe(422);
+    expect((await built.app.inject({ method: 'POST', url: `/api/debug/${first.token}/resume`, headers: operatorA, payload: { action: 'step', globals: { 'bad-key': 1 } } })).statusCode).toBe(422);
+    const step = await built.app.inject({ method: 'POST', url: `/api/debug/${first.token}/resume`, headers: operatorA, payload: { action: 'step' } });
+    expect(step.json()).toEqual({ token: first.token, action: 'step' });
+    expect([404, 409]).toContain((await built.app.inject({ method: 'POST', url: `/api/debug/${first.token}/resume`, headers: operatorA, payload: { action: 'continue' } })).statusCode);
+
+    const second = await waitForPause('ai-1');
+    const cont = await built.app.inject({ method: 'POST', url: `/api/debug/${second.token}/resume`, headers: operatorA,
+      payload: { action: 'continue', globals: { approval_limit: 777 } } });
+    expect(cont.json()).toEqual({ token: second.token, action: 'continue' });
+    const result = await streamPromise;
+    expect(result.statusCode).toBe(200);
+    expect(result.headers['content-type']).toContain('text/event-stream');
+    const frames = String(result.body).split('\n\n').filter(Boolean);
+    expect(frames.filter((f) => f.includes('"type":"paused"'))).toHaveLength(2);
+    const endLine = frames.find((f) => f.includes('"type":"run_end"'));
+    expect(endLine).toBeTruthy();
+    const runEnd = JSON.parse(endLine!.slice(endLine!.indexOf('data: ') + 6)) as { status: string; outputs: Record<string, unknown> };
+    expect(runEnd.status).toBe('completed');
+    expect((runEnd.outputs['ai-1'] as { prompt_rendered: string }).prompt_rendered).toBe('限额=777');
+    expect((await built.app.inject({ method: 'GET', url: '/api/debug', headers: viewerA })).json().items).toEqual([]);
+
+    const stopPromise = built.app.inject({ method: 'POST', url: '/api/graphs/g-debug/run/stream', headers: operatorA,
+      payload: { debug: { breakpoints: [] } } });
+    const stopPause = await waitForPause('trigger-1');
+    const stopped = await built.app.inject({ method: 'POST', url: `/api/debug/${stopPause.token}/resume`, headers: operatorA, payload: { action: 'stop' } });
+    expect(stopped.json()).toEqual({ token: stopPause.token, action: 'stop' });
+    const stopResult = await stopPromise;
+    expect(String(stopResult.body)).toContain('"type":"stopped"');
+    expect(String(stopResult.body)).not.toContain('"type":"run_end"');
+  });
 });

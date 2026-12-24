@@ -5,6 +5,7 @@ import { ApiError } from '../errors.js';
 import type { Capability } from '../templates/routes.js';
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
+import { debugBroker } from '../debug/broker.js';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -389,17 +390,27 @@ export function registerRuntimeRoutes(app: FastifyInstance, pool: Pool, deps: Ac
   });
 
   app.get('/api/debug', { schema: { operationId: 'debug_list' } }, async (request) => {
-    await deps.resolveActor(request, 'read');
-    return { items: [] };
+    const { tenant } = await deps.resolveActor(request, 'read');
+    return { items: debugBroker.listPending(tenant) };
   });
 
   app.post('/api/debug/:token/resume', { schema: { operationId: 'debug_resume' } }, async (request) => {
-    await deps.resolveActor(request, 'operate');
+    const { tenant } = await deps.resolveActor(request, 'operate');
     const { token } = request.params as { token: string };
     const body = isRecord(request.body) ? request.body : {};
-    if (!['step', 'continue', 'stop'].includes(String(body.action ?? ''))) {
+    const action = body.action;
+    if (action !== 'step' && action !== 'continue' && action !== 'stop') {
       throw new ApiError(422, 'action 必须是 step/continue/stop 之一');
     }
-    throw new ApiError(404, `调试暂停不存在或已恢复：${token}`);
+    let globals: Record<string, unknown> | undefined;
+    if (body.globals !== undefined && body.globals !== null) {
+      if (!isRecord(body.globals)) throw new ApiError(422, 'globals 必须为对象（仅支持 global 作用域顶层键）');
+      globals = body.globals;
+    }
+    const result = debugBroker.resume(tenant, token, action, globals);
+    if (result.status === 'not_found') throw new ApiError(404, `调试暂停不存在或已恢复：${token}`);
+    if (result.status === 'already') throw new ApiError(409, '该调试暂停已恢复，重复提交不生效');
+    if (result.status === 'invalid_globals') throw new ApiError(422, result.message ?? 'globals 非法');
+    return { token, action };
   });
 }

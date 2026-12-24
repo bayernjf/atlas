@@ -13,13 +13,16 @@ export interface RuntimeGraph { version: number; variables: Array<{ name: string
 
 export interface ExecutionEvent { type: string; [key: string]: unknown }
 export interface ExecutionResult {
-  status: 'completed' | 'failed' | 'suspended';
+  status: 'completed' | 'failed' | 'suspended' | 'stopped';
   outputs: Record<string, unknown>;
   trace: string[];
   error: string | null;
   suspended?: { nodeId: string; kind: string; resumeToken: string; summary?: string; approver?: string; cardTemplateId?: string; timeoutSeconds?: number | null; notifyRecipients?: string[]; cardContext?: Record<string, unknown>; waitType?: string; eventKey?: string; timeoutSecondsWait?: number | null } | null;
 }
+export interface DebugBeforeNode { action: 'step' | 'continue' | 'stop'; overrides?: Record<string, unknown> }
+export interface DebugHook { beforeNode?: (node: RuntimeNode, context: Record<string, unknown>, outputs: Record<string, unknown>) => Promise<DebugBeforeNode> }
 export interface ExecuteOptions {
+  debug?: DebugHook;
   inputs?: Record<string, unknown>;
   event?: Record<string, unknown>;
   shadow?: boolean;
@@ -270,6 +273,16 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
     visitedCount.set(nodeId, count);
     if (count > 50) return { status: 'failed', outputs, trace, error: `节点重复执行次数过多：${nodeId}` };
     emit({ type: 'node_start', node_id: node.id, node_type: node.type, node_name: node.name });
+    if (options.debug?.beforeNode) {
+      const decision = await options.debug.beforeNode(node, context, outputs);
+      if (decision.action === 'stop') {
+        emit({ type: 'stopped', node_id: node.id, reason: 'user_stop' });
+        return { status: 'stopped', outputs, trace, error: null };
+      }
+      if (decision.overrides && Object.keys(decision.overrides).length) {
+        Object.assign(globalVars, decision.overrides);
+      }
+    }
     const stopFor = (res: ExecutionResult): ExecutionResult => res;
     let output: Record<string, unknown> = {};
     try {
