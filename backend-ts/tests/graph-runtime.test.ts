@@ -59,9 +59,10 @@ describe('graph runtime', () => {
     ] } as never);
     const res = await executeGraph(graph, { event: { payload: { items: ['a', 'b'] } } });
     expect(res.status).toBe('completed');
-    const loopOut = res.outputs['loop-1'] as { results: Array<{ params_rendered: string }>; index: number; exitReason: string };
+    const loopOut = res.outputs['loop-1'] as { results: Array<{ params_rendered: string }>; index: number; iterations: number; exitReason: string };
     expect(loopOut.index).toBe(2);
-    expect(loopOut.exitReason).toBe('items_exhausted');
+    expect(loopOut.iterations).toBe(2);
+    expect(loopOut.exitReason).toBe('completed');
     expect(loopOut.results.map((r) => r.params_rendered)).toEqual(['a', 'b']);
     expect((res.outputs['done-1'] as { params_rendered: string }).params_rendered).toBe('{"count":2}');
   });

@@ -131,7 +131,7 @@ describe('Approval card/email continuation and reflection autoapply (real PG16)'
     expect(signaled.json()).toEqual({ token: item.token, released: true });
     const runRow = await pool.query(`SELECT id, status, outputs FROM runs WHERE tenant_id='t1' AND graph_id='g-wait' ORDER BY started_at DESC LIMIT 1`);
     expect(runRow.rows[0].status).toBe('completed');
-    expect(runRow.rows[0].outputs['wait-1']).toMatchObject({ status: 'completed', payload: { paid: true } });
+    expect(runRow.rows[0].outputs['wait-1']).toMatchObject({ mode: 'wait', waitType: 'event', signaled: true, payload: { paid: true }, resolvedBy: 'input' });
     expect((await built.app.inject({ method: 'POST', url: `/api/waits/${item.token}/signal`, headers: operatorA, payload: { payload: {} } })).statusCode).toBe(409);
   });
 

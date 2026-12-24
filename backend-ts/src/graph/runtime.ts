@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { DatabaseAdapterError, databaseExecute, databaseQuery } from '../database/service.js';
 import { MessageSendError, sendMessage } from '../message/service.js';
@@ -36,6 +36,7 @@ export interface ExecuteOptions {
   emit?: (event: ExecutionEvent) => void;
   resolveGraph?: (graphId: string) => Promise<RuntimeGraph | null>;
   depth?: number;
+  subgraphPath?: string[];
 }
 
 class EvalError extends Error {}
@@ -370,7 +371,13 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       let nextIds: string[] | null = null;
       if (node.type === 'trigger') {
         const payload = options.event?.payload ?? eventPayload ?? inputs.payload ?? {};
-        output = { triggerType: String(node.config.triggerType ?? 'manual'), context: { payload: isRecord(payload) ? payload : {} } };
+        output = { context: {
+          triggerType: String(node.config.triggerType ?? 'manual'),
+          cron: String(node.config.cron ?? ''),
+          timezone: String(node.config.timezone ?? 'UTC'),
+          webhookUrl: String(node.config.webhookUrl ?? ''),
+          payload: isRecord(payload) ? payload : {},
+        } };
         context.trigger = output;
         context[node.id] = output;
       } else if (node.type === 'ai_decision') {
@@ -536,18 +543,22 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
       } else if (node.type === 'human_approval') {
         const approvals = isRecord(inputs.approvals) ? inputs.approvals : {};
         const decision = approvals[node.id];
+        const cfg = node.config;
+        const pendingSummary = typeof cfg.summary === 'string' && cfg.summary ? String(interpolate(cfg.summary, context) ?? cfg.summary) : `审批节点 ${node.id}`;
+        const pendingApprover = typeof cfg.approver === 'string' ? cfg.approver : '';
         if (decision === 'approved' || decision === 'rejected') {
-          output = { decision, status: decision };
+          const target = String(decision === 'approved' ? (cfg.approvedTarget ?? '') : (cfg.rejectedTarget ?? ''));
+          output = { mode: 'human_approval', decision, target, token: randomBytes(16).toString('hex'),
+            summary: pendingSummary, approver: pendingApprover, resolvedBy: 'input', comment: '' };
           context[node.id] = output;
+          nextIds = target ? [target] : [];
         } else {
           const resumeToken = `ir-${randomUUID()}`;
           output = { decision: null, status: 'awaiting_approval' };
           context[node.id] = output; outputs[node.id] = output;
           emit({ type: 'node_end', node_id: node.id, node_type: node.type, output });
           trace.push(`${node.id}(${node.type}): suspended`);
-          const cfg = node.config;
           const timeoutRaw = cfg.timeoutSeconds === undefined || cfg.timeoutSeconds === null ? null : Number(cfg.timeoutSeconds);
-          const pendingSummary = typeof cfg.summary === 'string' && cfg.summary ? String(interpolate(cfg.summary, context) ?? cfg.summary) : `审批节点 ${node.id}`;
           const notifyRecipients: string[] = [];
           if (Array.isArray(cfg.notifyEmails)) {
             for (const rawEmail of cfg.notifyEmails) {
@@ -560,7 +571,7 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
             suspended: {
               nodeId: node.id, kind: `approval-${node.id}`, resumeToken,
               summary: pendingSummary,
-              approver: typeof cfg.approver === 'string' ? cfg.approver : '',
+              approver: pendingApprover,
               cardTemplateId: typeof cfg.cardTemplateId === 'string' ? cfg.cardTemplateId : '',
               timeoutSeconds: timeoutRaw !== null && Number.isFinite(timeoutRaw) ? timeoutRaw : null,
               notifyRecipients,
@@ -584,24 +595,56 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
             suspended: { nodeId: node.id, kind: `wait-${node.id}`, resumeToken, waitType: 'event',
               eventKey: configuredKeys[0] ?? '', timeoutSecondsWait: timeoutWaitRaw !== null && Number.isFinite(timeoutWaitRaw) ? timeoutWaitRaw : null } });
         }
-        output = { status: 'completed', payload };
+        output = waitType === 'event'
+          ? { mode: 'wait', waitType: 'event', eventKey: '', signaled: true,
+            payload: isRecord(payload) ? payload : {}, waitedSeconds: 0, resolvedBy: 'input', token: '' }
+          : { status: 'completed', payload };
         context[node.id] = output;
       } else if (node.type === 'subgraph') {
-        if ((options.depth ?? 0) >= 3) throw new Error('子图嵌套深度超过 3');
+        if ((options.depth ?? 0) >= 3) throw new Error('子图嵌套深度超过上限 3');
         const ref = String(node.config.graphId ?? '');
-        const subId = ref.split('@')[0] ?? '';
-        if (!subId) throw new Error('subgraph 节点缺少 config.graphId');
-        const subGraphRaw = options.resolveGraph ? await options.resolveGraph(ref) : null;
-        if (!subGraphRaw) throw new Error(`子图不存在：${ref}`);
-        const subResult = await executeGraph(subGraphRaw, { ...options, depth: (options.depth ?? 0) + 1 });
-        output = { status: subResult.status, outputs: subResult.outputs, error: subResult.error };
-        context[node.id] = output;
-        if (subResult.status === 'failed') throw new Error(subResult.error ?? '子图执行失败');
-        if (subResult.status === 'suspended') {
+        if (!ref.trim()) throw new Error('subgraph 节点缺少 config.graphId');
+        const mapping = isRecord(node.config.inputs) ? node.config.inputs : {};
+        const childInputs: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(mapping)) {
+          childInputs[key] = interpolate(value, context);
+        }
+        const childPath = [...(options.subgraphPath ?? []), node.id];
+        const childEmit = (childEvent: ExecutionEvent): void => {
+          if (childEvent.type === 'run_end') return;
+          emit({ ...childEvent, subgraphPath: childPath });
+        };
+        let subResult: ExecutionResult | null = null;
+        let subError = '';
+        try {
+          if (!options.resolveGraph) throw new Error('子图解析器未注入');
+          const subGraphRaw = await options.resolveGraph(ref);
+          if (!subGraphRaw) throw new Error(`子图不存在：${ref}`);
+          subResult = await executeGraph(subGraphRaw, {
+            ...options,
+            inputs: childInputs,
+            event: { payload: childInputs },
+            depth: (options.depth ?? 0) + 1,
+            subgraphPath: childPath,
+            emit: childEmit,
+          });
+        } catch (error) {
+          subError = error instanceof Error ? error.message : String(error);
+        }
+        if (subResult && subResult.status === 'suspended') {
+          output = { mode: 'subgraph', graphId: ref, status: 'suspended', outputs: subResult.outputs ?? {}, trace: subResult.trace ?? [] };
           outputs[node.id] = output;
+          context[node.id] = output;
           trace.push(`${node.id}(${node.type}): suspended`);
           return stopFor({ status: 'suspended', outputs, trace, error: null, suspended: subResult.suspended ?? null });
         }
+        if (!subResult || subResult.status === 'failed') {
+          const err = subError || subResult?.error || '子图执行失败';
+          output = { mode: 'subgraph', graphId: ref, status: 'failed', error: err, outputs: {}, trace: [] };
+        } else {
+          output = { mode: 'subgraph', graphId: ref, status: 'success', outputs: subResult.outputs, trace: subResult.trace };
+        }
+        context[node.id] = output;
       } else if (node.type === 'intent_recognition' || node.type === 'info_extraction' || node.type === 'content_generation') {
         if (!resolveLlmConfig()) throw new Error(`${node.type} 节点需要已配置的模型网关（LITELLM_MODEL/OPENAI_API_KEY）`);
         const template = node.config.prompt ?? node.config.promptTemplate ?? node.config.instruction ?? '';
@@ -657,14 +700,16 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
             const items = Array.isArray(previous.items) ? previous.items as unknown[] : [];
             const index = Number(previous.index ?? 0);
             const results = Array.isArray(previous.results) ? [...previous.results as unknown[]] : [];
+            const errors: string[] = []; const errorCodes: string[] = []; const errorParams: Array<Record<string, unknown>> = [];
             if (collectTarget) {
               if (outputs[collectTarget] !== undefined) results.push(outputs[collectTarget]);
+              else { errors.push(`聚合节点 ${collectTarget} 无产出，跳过本轮收集`); errorCodes.push('FOREACH_COLLECT_MISSING'); errorParams.push({}); }
             }
             const nextIndex = index + 1;
             const done = nextIndex >= items.length;
-            output = { mode: 'foreach', items, index: nextIndex, item: done ? null : items[nextIndex], results,
-              target: done ? exitTarget : bodyTarget, exitReason: done ? 'items_exhausted' : null,
-              collectTarget, expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
+            output = { mode: 'foreach', items, index: nextIndex, iterations: nextIndex, item: done ? (items[index] ?? null) : (items[nextIndex] ?? null), results,
+              target: done ? exitTarget : bodyTarget, exitReason: done ? 'completed' : null,
+              expression_errors: errors, expressionErrorCodes: errorCodes, expressionErrorParams: errorParams };
           } else {
             let itemsRaw: unknown = node.config.itemsExpression ?? node.config.items;
             if (typeof itemsRaw === 'string') {
@@ -672,16 +717,20 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
               itemsRaw = typeof interpolated === 'string' && interpolated.startsWith('{{') ? lookupPath(context, interpolated.slice(2, -2).trim()) : interpolated;
             }
             if (!Array.isArray(itemsRaw)) {
-              output = { mode: 'foreach', items: [], index: 0, item: null, results: [],
-                target: exitTarget, exitReason: 'expression_error', collectTarget,
-                expression_errors: ['遍历对象必须是数组'], expressionErrorCodes: ['COND_TYPE_MISMATCH'], expressionErrorParams: [{}] };
+              output = { mode: 'foreach', items: [], index: 0, iterations: 0, item: null, results: [],
+                target: exitTarget, exitReason: 'expression_error',
+                expression_errors: ['遍历对象必须是数组'], expressionErrorCodes: ['COND_TYPE_MISMATCH'], expressionErrorParams: [{ expected: 'array', actual: typeof itemsRaw }] };
+            } else if (itemsRaw.length > 100) {
+              output = { mode: 'foreach', items: [], index: 0, iterations: 0, item: null, results: [],
+                target: exitTarget, exitReason: 'items_too_large',
+                expression_errors: [`遍历数组长度 ${itemsRaw.length} 超过上限 100`], expressionErrorCodes: ['LOOP_ITEMS_TOO_LARGE'], expressionErrorParams: [{}] };
             } else if (itemsRaw.length === 0) {
-              output = { mode: 'foreach', items: [], index: 0, item: null, results: [],
-                target: exitTarget, exitReason: 'empty', collectTarget,
+              output = { mode: 'foreach', items: [], index: 0, iterations: 0, item: null, results: [],
+                target: exitTarget, exitReason: 'empty',
                 expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
             } else {
-              output = { mode: 'foreach', items: itemsRaw, index: 0, item: itemsRaw[0], results: [],
-                target: bodyTarget, exitReason: null, collectTarget,
+              output = { mode: 'foreach', items: itemsRaw, index: 0, iterations: 0, item: itemsRaw[0], results: [],
+                target: bodyTarget, exitReason: null,
                 expression_errors: [], expressionErrorCodes: [], expressionErrorParams: [] };
             }
           }
@@ -701,7 +750,10 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
               else { target = String(node.config.exitTarget ?? ''); exitReason = 'condition_false'; }
             } catch (error) { target = String(node.config.exitTarget ?? ''); exitReason = 'expression_error'; errors.push(error instanceof Error ? error.message : String(error)); }
           }
-          output = { mode: 'while', iterations, index: iterations, target, exitReason, expression_errors: errors };
+          output = { mode: 'while', iterations, index: iterations, target, exitReason,
+            expression_errors: errors,
+            expressionErrorCodes: errors.length ? [exitReason === 'max_iterations' ? 'LOOP_MAX_ITERATIONS' : 'COND_EVAL_FAILED'] : [],
+            expressionErrorParams: errors.length ? [{}] : [] };
           context[node.id] = output;
           nextIds = target ? [target] : [];
         }
