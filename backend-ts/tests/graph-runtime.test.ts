@@ -148,4 +148,24 @@ describe('graph runtime', () => {
     expect(parallel.status).toBe('success');
     expect(parallel.branches.map((b) => b.status)).toEqual(['failed', 'success']);
   });
+
+  it('executes message/send as an in-process message with validation', async () => {
+    const make = (params: string) => parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'msg-1', type: 'tool_call', config: { tool: 'message/send', params } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'msg-1' }] } as never);
+    const ok = await executeGraph(make('{"channel":"email","to":["ops@example.com"],"subject":"通知","body":"内容"}'), {});
+    const msg = ok.outputs['msg-1'] as { action_status: string; result: Record<string, unknown> };
+    expect(msg.action_status).toBe('SUCCESS');
+    expect(msg.result).toMatchObject({ channel: 'email', to: ['ops@example.com'], subject: '通知', body: '内容', delivered: 'in_process' });
+    expect(typeof msg.result.id).toBe('string');
+    expect(typeof msg.result.sent_at).toBe('string');
+
+    const badJson = await executeGraph(make('{broken'), {});
+    expect(badJson.outputs['msg-1']).toMatchObject({ action_status: 'FAILED',
+      result: { status: 'FAILED', code: 'TOOL_PARAMS_NOT_JSON' } });
+    const badEmail = await executeGraph(make('{"channel":"email","to":["ops"],"subject":"s","body":"b"}'), {});
+    expect(badEmail.outputs['msg-1']).toMatchObject({ action_status: 'FAILED',
+      result: { status: 'FAILED', code: 'MESSAGE_EMAIL_ADDRESS_INVALID' } });
+  });
 });

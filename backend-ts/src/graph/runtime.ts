@@ -417,7 +417,37 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         const params = interpolate(node.config.params ?? '', context);
         if (!toolName) throw new Error('tool_call 节点缺少 tool 配置');
         let result: Record<string, unknown> = { status: options.shadow ? 'SIMULATED' : 'SIMULATED', tool: toolName };
-        if (toolName.includes('/')) {
+        let actionStatus: string | undefined;
+        if (!options.shadow && toolName === 'message/send') {
+          const fail = (code: string, message: string): void => {
+            result = { status: 'FAILED', code, message };
+            actionStatus = 'FAILED';
+          };
+          let paramsObj: unknown;
+          try {
+            paramsObj = typeof params === 'string' ? (params.trim() ? JSON.parse(params) : {}) : params;
+          } catch {
+            fail('TOOL_PARAMS_NOT_JSON', 'params 不是合法 JSON');
+            paramsObj = undefined;
+          }
+          if (paramsObj !== undefined && !isRecord(paramsObj)) fail('TOOL_PARAMS_NOT_OBJECT', 'params 必须是 JSON 对象');
+          if (paramsObj !== undefined && isRecord(paramsObj)) {
+            const channel = typeof paramsObj.channel === 'string' ? paramsObj.channel.trim() : '';
+            const subject = typeof paramsObj.subject === 'string' ? paramsObj.subject : '';
+            const body = typeof paramsObj.body === 'string' ? paramsObj.body : '';
+            const rawTo = paramsObj.to;
+            const to = typeof rawTo === 'string' ? [rawTo] : Array.isArray(rawTo) ? rawTo.map((v) => String(v)) : [];
+            if (!channel) fail('MESSAGE_CHANNEL_REQUIRED', 'channel 不能为空');
+            else if (!subject.trim()) fail('MESSAGE_SUBJECT_REQUIRED', 'subject 不能为空');
+            else if (!body.trim()) fail('MESSAGE_BODY_REQUIRED', 'body 不能为空');
+            else if (to.length === 0 || to.length > 20 || to.some((v) => !v.trim())) fail('MESSAGE_RECIPIENTS_INVALID', 'to 必须是 1-20 个非空收件人');
+            else if (channel === 'email' && to.some((v) => !v.includes('@'))) fail('MESSAGE_EMAIL_ADDRESS_INVALID', 'email 渠道的收件地址必须包含 @');
+            else {
+              result = { id: randomUUID(), channel, to, subject, body, sent_at: new Date().toISOString(), delivered: 'in_process' };
+              actionStatus = 'SUCCESS';
+            }
+          }
+        } else if (toolName.includes('/')) {
           const [, cap] = toolName.split('/', 2);
           const payload = isRecord(eventPayload) ? eventPayload : {};
           if (cap === 'process_refund') {
@@ -427,7 +457,8 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
             }
           } else if (cap === 'list_pending_refunds') result = { status: 'SUCCESS', items: [] };
         }
-        output = { result, params_rendered: typeof params === 'string' ? params : JSON.stringify(params ?? '') };
+        output = { result, params_rendered: typeof params === 'string' ? params : JSON.stringify(params ?? ''),
+          ...(actionStatus ? { action_status: actionStatus } : {}) };
         context[node.id] = output;
       } else if (node.type === 'human_approval') {
         const approvals = isRecord(inputs.approvals) ? inputs.approvals : {};
