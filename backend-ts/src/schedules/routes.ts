@@ -6,6 +6,7 @@ import { ApiError } from '../errors.js';
 import { randomUUID } from 'node:crypto';
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import { can } from '../iam/principals.js';
 import type { AuthService } from '../iam/routes.js';
 import {
@@ -163,7 +164,7 @@ export function registerScheduleRoutes(app: FastifyInstance, auth: AuthService, 
     const parsed = parseGraphDefinition(raw as never);
     const runId = `run-${randomUUID()}`;
     const nowIso = new Date().toISOString();
-    const res = await executeGraph(parsed, { event: { source: 'schedule-run-now', slot: nowIso, cron: String(rec.cron ?? '') } });
+    const res = await executeGraph(parsed, { event: { source: 'schedule-run-now', slot: nowIso, cron: String(rec.cron ?? '') }, memoryStore: new PgRuntimeMemoryStore(pool, principal.tenantId) });
     try {
       await pool.query(
         `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace)

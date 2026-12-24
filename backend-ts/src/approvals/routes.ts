@@ -5,6 +5,7 @@ import { ApiError } from '../errors.js';
 import type { Capability } from '../templates/routes.js';
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import { CARDS } from '../cards/catalog.js';
 import { CardRenderError, mapActionOutput, renderCard } from '../cards/render.js';
 import { EmailTokenError, verifyEmailToken } from './email_token.js';
@@ -164,7 +165,7 @@ export function registerApprovalRoutes(app: FastifyInstance, pool: Pool, deps: A
       const sub = await store.get(id, tenant, ver ? Number.parseInt(ver, 10) : null);
       return sub ? parseGraphDefinition(sub as never) : null;
     };
-    const res = await executeGraph(parsed, { inputs, event, resolveGraph });
+    const res = await executeGraph(parsed, { inputs, event, resolveGraph, memoryStore: new PgRuntimeMemoryStore(pool, tenant) });
     const nowIso = new Date().toISOString();
     await pool.query(
       `UPDATE runs SET status=$3, outputs=$4::jsonb, trace=$5::jsonb, error=$6, suspended_at=NULL, finished_at=$7 WHERE id=$1 AND tenant_id=$2`,

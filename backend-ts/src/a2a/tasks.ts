@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition, type RuntimeGraph } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 
 interface Caller { callerId: string; tenantId: string | null; source: string }
 
@@ -186,7 +187,7 @@ export function registerA2ATasksRoute(app: FastifyInstance, pool: Pool): void {
       const sub = await store.get(refId, tenantId, ver ? Number.parseInt(ver, 10) : null);
       return sub ? parseGraphDefinition(sub as never) : null;
     };
-    const res = await executeGraph(parsed, { inputs, event: inputs.event && typeof inputs.event === 'object' ? inputs.event as Record<string, unknown> : {}, resolveGraph });
+    const res = await executeGraph(parsed, { inputs, event: inputs.event && typeof inputs.event === 'object' ? inputs.event as Record<string, unknown> : {}, resolveGraph, memoryStore: new PgRuntimeMemoryStore(pool, tenantId) });
     const traceId = `trace-${randomUUID()}`;
     try {
       await pool.query(

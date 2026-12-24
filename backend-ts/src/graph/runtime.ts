@@ -7,6 +7,7 @@ import { HttpApiError, executeHttpRequest } from '../httpapi/service.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
 import type { GraphDefinition } from './store.js';
+import type { RuntimeMemoryStore } from './state-memory.js';
 
 export interface RuntimeNode {
   id: string; type: string; name: string; config: Record<string, unknown>;
@@ -37,6 +38,7 @@ export interface ExecuteOptions {
   resolveGraph?: (graphId: string) => Promise<RuntimeGraph | null>;
   depth?: number;
   subgraphPath?: string[];
+  memoryStore?: RuntimeMemoryStore;
 }
 
 class EvalError extends Error {}
@@ -768,8 +770,12 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         const transitions = Array.isArray(node.config.transitions) ? node.config.transitions as Array<Record<string, unknown>> : [];
         let current: string;
         if (storeKind === 'run_globals') current = String(globalVars[stateKey] ?? initial);
-        else if (storeKind === 'memory') current = String(globalVars[`__sm.${objectRef}`] ?? initial);
-        else throw new Error(`state_machine store=${storeKind} 未实现（支持 run_globals/memory）`);
+        else if (storeKind === 'memory') {
+          if (!options.memoryStore) {
+            throw new Error(`state_machine 节点 ${node.id} 配置了 store=memory 但当前运行未装配记忆存储`);
+          }
+          current = (await options.memoryStore.readState(objectRef)) ?? initial;
+        } else throw new Error(`state_machine store=${storeKind} 未实现（支持 run_globals/memory）`);
         const matched = transitions.find((t) => String(t.event ?? '') === eventName && (String(t.from ?? '') === current || String(t.from ?? '') === '*'));
         const toState = matched ? String(matched.to ?? '') : '';
         if (!matched || !toState) throw new Error(`状态迁移被拒绝：${objectRef} 当前状态 ${current} 无匹配事件 ${eventName}`);
@@ -777,7 +783,7 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
         const action = matched.action ? String(matched.action) : '';
         if (action) actionOutput = { status: options.shadow ? 'skipped' : 'SIMULATED', tool: action, reason: options.shadow ? 'shadow' : undefined };
         if (storeKind === 'run_globals') globalVars[stateKey] = toState;
-        else globalVars[`__sm.${objectRef}`] = toState;
+        else await options.memoryStore!.writeState(objectRef, toState);
         output = { mode: 'state_machine', objectRef, from: current, to: toState, event: eventName, state: toState, states, action: actionOutput };
         context[node.id] = output;
         emit({ type: 'state_changed', node_id: node.id, objectRef, from: current, to: toState, event: eventName });

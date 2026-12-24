@@ -6,6 +6,7 @@ import { ApiError } from '../errors.js';
 import { randomUUID } from 'node:crypto';
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import { EgressDenied, localFixturePermit, validateEgressUrlAsync } from '../security/egress.js';
 import { buildSecretProviderFromEnv, readSecret } from '../security/secrets.js';
 import type { Capability } from '../templates/routes.js';
@@ -202,7 +203,7 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     const parsed = parseGraphDefinition(raw as never);
     const runId = `run-${randomUUID().replace(/-/g, '')}`;
     const startedAt = nowIso();
-    const res = await executeGraph(parsed, { event, inputs: {} });
+    const res = await executeGraph(parsed, { event, inputs: {}, memoryStore: new PgRuntimeMemoryStore(pool, tenant) });
     await pool.query(
       `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace, agent_id, resolved_version)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,$12::jsonb,$13::jsonb,$14,$15)`,

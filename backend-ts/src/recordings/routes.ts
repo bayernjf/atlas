@@ -6,6 +6,7 @@ import { PgGraphStore } from '../graph/store.js';
 import { renderGuide } from './guide.js';
 import { applyPromotion, buildReplayPresets, planPromotion, promoteCompile } from './promote.js';
 import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import type { Capability } from '../templates/routes.js';
 
 interface ActorDeps {
@@ -199,7 +200,7 @@ export function registerRecordingRoutes(app: FastifyInstance, pool: Pool, deps: 
         const found = await graphStore.get(id, tenant, ver ? Number.parseInt(ver, 10) : null);
         return found ? parseGraphDefinition(found as never) : null;
       };
-      const res = await executeGraph(parsed, { inputs, event: isRecord(inputs.event) ? inputs.event as Record<string, unknown> : {}, resolveGraph });
+      const res = await executeGraph(parsed, { inputs, event: isRecord(inputs.event) ? inputs.event as Record<string, unknown> : {}, resolveGraph, memoryStore: new PgRuntimeMemoryStore(pool, tenant) });
       const steps = baselineSteps.map((step) => {
         const nodeId = String(step.node_id ?? '');
         const actual = (res.outputs as Record<string, unknown>)[nodeId];

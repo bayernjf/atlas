@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { PgGraphStore } from '../graph/store.js';
 import { executeGraph, parseGraphDefinition, type RuntimeGraph } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import { publishGraphDraft, runReleaseGate } from '../graph/operations.js';
 import { PgRoutingStore } from '../routing/pg_store.js';
 
@@ -137,7 +138,7 @@ export async function runAutoapply(pool: Pool, tenant: string, candidate: Record
   const decisions: Array<Record<string, unknown>> = []; let shadowError: string | null = null;
   const traceId = `trace-${randomUUID()}`;
   try {
-    const res = await executeGraph(parsed, { inputs, shadow: true, event: {},
+    const res = await executeGraph(parsed, { inputs, shadow: true, event: {}, memoryStore: new PgRuntimeMemoryStore(pool, tenant),
       emit: (evt) => {
         if (evt.type === 'node_end' && evt.node_type === 'ai_decision' && isRec(evt.output) && isRec(evt.output.decision)) {
           decisions.push({ nodeId: String(evt.node_id ?? ''), ...evt.output.decision });

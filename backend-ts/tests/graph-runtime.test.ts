@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateExpression, executeGraph, parseGraphDefinition } from '../src/graph/runtime.js';
+import { InMemoryRuntimeMemoryStore } from '../src/graph/state-memory.js';
 import { resetDemoShop } from '../src/shop/service.js';
 
 const refundGraph = parseGraphDefinition({
@@ -65,6 +66,32 @@ describe('graph runtime', () => {
     expect(loopOut.exitReason).toBe('completed');
     expect(loopOut.results.map((r) => r.params_rendered)).toEqual(['a', 'b']);
     expect((res.outputs['done-1'] as { params_rendered: string }).params_rendered).toBe('{"count":2}');
+  });
+
+
+  it('persists state_machine memory store across runs and fails closed without a store', async () => {
+    const graph = parseGraphDefinition({
+      version: 1, variables: [],
+      nodes: [
+        { id: 'trigger-1', type: 'trigger', name: 't', config: { triggerType: 'manual' } },
+        { id: 'sm', type: 'state_machine', name: 'sm', config: {
+          objectRef: 'order-1', event: 'advance', states: ['pending', 'active', 'closed'],
+          initial: 'pending', store: 'memory',
+          transitions: [
+            { event: 'advance', from: 'pending', to: 'active' },
+            { event: 'advance', from: 'active', to: 'closed' },
+          ] } },
+      ],
+      edges: [{ id: 'e1', source: 'trigger-1', target: 'sm' }],
+    } as never);
+    const store = new InMemoryRuntimeMemoryStore();
+    const first = await executeGraph(graph, { inputs: {}, memoryStore: store });
+    expect(first.outputs.sm).toMatchObject({ from: 'pending', to: 'active', state: 'active' });
+    const second = await executeGraph(graph, { inputs: {}, memoryStore: store });
+    expect(second.outputs.sm).toMatchObject({ from: 'active', to: 'closed', state: 'closed' });
+    const missing = await executeGraph(graph, { inputs: {} });
+    expect(missing.status).toBe('failed');
+    expect(missing.error).toContain('未装配记忆存储');
   });
 
   it('forks parallel branches and joins once with all_success', async () => {

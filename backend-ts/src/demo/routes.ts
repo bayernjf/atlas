@@ -7,6 +7,7 @@ import { ApiError } from '../errors.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import type { Capability } from '../templates/routes.js';
 import { executeGraph, evaluateExpression, parseGraphDefinition } from '../graph/runtime.js';
+import { PgRuntimeMemoryStore } from '../graph/state-memory.js';
 import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
 
 interface ActorDeps {
@@ -349,6 +350,7 @@ export function registerDemoRoutes(app: FastifyInstance, pool: Pool, deps: Actor
         res = await executeGraph(parsedGraph, {
           inputs: caseInputs,
           event: isRecord(caseInputs.event) ? caseInputs.event as Record<string, unknown> : {},
+          memoryStore: new PgRuntimeMemoryStore(pool, tenant),
           emit: (evt) => {
             if (evt.type === 'node_start') { steps += 1; }
             if (evt.type === 'node_end' && evt.node_type === 'human_approval') actions.push('request_human_approval');

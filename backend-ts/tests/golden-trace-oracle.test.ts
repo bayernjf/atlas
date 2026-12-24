@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { executeGraph, parseGraphDefinition, type ExecutionEvent } from '../src/graph/runtime.js';
+import { InMemoryRuntimeMemoryStore } from '../src/graph/state-memory.js';
 import { resetDemoShop } from '../src/shop/service.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -269,6 +270,7 @@ describe('Atlas Python golden trace oracle', () => {
         ...(name.startsWith('subgraph') ? {
           resolveGraph: async (ref: string) => (ref === 'g-child' ? subgraphChildGraph : null),
         } : {}),
+        ...(name.startsWith('state_machine') ? { memoryStore: new InMemoryRuntimeMemoryStore() } : {}),
       });
       expect(normalize(result, events), name).toEqual(expected[name]);
     }

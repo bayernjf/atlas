@@ -4,6 +4,7 @@ import { ApiError } from '../errors.js';
 import { PgGraphStore } from './store.js';
 import { splitGraphRef } from './upgrades.js';
 import { executeGraph, parseGraphDefinition, type RuntimeGraph } from './runtime.js';
+import { PgRuntimeMemoryStore } from './state-memory.js';
 import { buildReplayPresets } from '../recordings/promote.js';
 
 export async function runReleaseGate(pool: Pool, tenant: string, graphId: string, trigger: string, draftOverride?: Record<string, unknown> | null): Promise<Record<string, unknown> | null> {
@@ -37,7 +38,7 @@ export async function runReleaseGate(pool: Pool, tenant: string, graphId: string
         if (!sub || typeof sub !== 'object') return null;
         return parseGraphDefinition(sub as never);
       };
-      const res = await executeGraph(parsed, { inputs, event: inputs.event && typeof inputs.event === 'object' ? inputs.event as Record<string, unknown> : {}, resolveGraph });
+      const res = await executeGraph(parsed, { inputs, event: inputs.event && typeof inputs.event === 'object' ? inputs.event as Record<string, unknown> : {}, resolveGraph, memoryStore: new PgRuntimeMemoryStore(pool, tenant) });
       ok = res.status === 'completed' && steps.every((step) => {
         const nodeId = String(step.node_id ?? '');
         return JSON.stringify(res.outputs[nodeId]) === JSON.stringify(step.output);
