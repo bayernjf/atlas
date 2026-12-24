@@ -116,6 +116,12 @@ export function disposeDemoDatabase(): void {
 
 let externalPool: { url: string; pool: Pool } | null = null;
 
+export async function disposeExternalDatabase(): Promise<void> {
+  const current = externalPool;
+  externalPool = null;
+  if (current) await current.pool.end().catch(() => undefined);
+}
+
 function getExternalPool(url: string): Pool {
   if (externalPool?.url === url) return externalPool.pool;
   if (!/^postgres(ql)?:\/\//.test(url)) {
