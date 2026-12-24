@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import { DatabaseAdapterError, databaseExecute, databaseQuery } from '../database/service.js';
+import { MessageSendError, sendMessage } from '../message/service.js';
+import { ShopError, shopExecuteRefund, shopListPendingRefunds, shopRejectRefund, shopRequestHumanApproval } from '../shop/service.js';
 import { HttpApiError, executeHttpRequest } from '../httpapi/service.js';
 import { demoSurfaceEnabled } from '../iam/accounts.js';
 import { chatCompletion, extractJson, LlmError, resolveLlmConfig } from '../llm/gateway.js';
@@ -442,30 +444,60 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
               else fail('HTTP_CONNECT_ERROR', error instanceof Error ? error.message : String(error));
             }
           } else {
-          let paramsObj: unknown;
-          try {
-            paramsObj = typeof params === 'string' ? (params.trim() ? JSON.parse(params) : {}) : params;
-          } catch {
-            fail('TOOL_PARAMS_NOT_JSON', 'params 不是合法 JSON');
-            paramsObj = undefined;
-          }
-          if (paramsObj !== undefined && !isRecord(paramsObj)) fail('TOOL_PARAMS_NOT_OBJECT', 'params 必须是 JSON 对象');
-          if (paramsObj !== undefined && isRecord(paramsObj)) {
-            const channel = typeof paramsObj.channel === 'string' ? paramsObj.channel.trim() : '';
-            const subject = typeof paramsObj.subject === 'string' ? paramsObj.subject : '';
-            const body = typeof paramsObj.body === 'string' ? paramsObj.body : '';
-            const rawTo = paramsObj.to;
-            const to = typeof rawTo === 'string' ? [rawTo] : Array.isArray(rawTo) ? rawTo.map((v) => String(v)) : [];
-            if (!channel) fail('MESSAGE_CHANNEL_REQUIRED', 'channel 不能为空');
-            else if (!subject.trim()) fail('MESSAGE_SUBJECT_REQUIRED', 'subject 不能为空');
-            else if (!body.trim()) fail('MESSAGE_BODY_REQUIRED', 'body 不能为空');
-            else if (to.length === 0 || to.length > 20 || to.some((v) => !v.trim())) fail('MESSAGE_RECIPIENTS_INVALID', 'to 必须是 1-20 个非空收件人');
-            else if (channel === 'email' && to.some((v) => !v.includes('@'))) fail('MESSAGE_EMAIL_ADDRESS_INVALID', 'email 渠道的收件地址必须包含 @');
-            else {
-              result = { id: randomUUID(), channel, to, subject, body, sent_at: new Date().toISOString(), delivered: 'in_process' };
+            try {
+              result = await sendMessage(params);
               actionStatus = 'SUCCESS';
+            } catch (error) {
+              if (error instanceof MessageSendError) fail(error.code, error.message);
+              else fail('MESSAGE_SEND_FAILED', error instanceof Error ? error.message : String(error));
             }
           }
+        } else if (!options.shadow && toolName.startsWith('shop/')) {
+          const cap = toolName.slice('shop/'.length);
+          const payload = isRecord(eventPayload) ? eventPayload : {};
+          try {
+            let shopResult: Record<string, unknown>;
+            let fallbackAction = false;
+            if (cap === 'process_refund') {
+              const decision = findDecision(context);
+              const action = decision?.action;
+              const orderId = payload.order_id;
+              const note = String(decision?.reason ?? '');
+              if (action === 'approve_refund' || action === 'execute_refund') shopResult = shopExecuteRefund(orderId, note);
+              else if (action === 'request_human_approval') shopResult = shopRequestHumanApproval(orderId, note);
+              else {
+                result = { status: 'FAILED', code: 'INVALID_ACTION', message: `未知退款动作：${String(action ?? '')}` };
+                actionStatus = 'FAILED';
+                fallbackAction = true;
+                shopResult = {};
+              }
+            } else if (cap === 'list_pending_refunds') {
+              shopResult = { orders: shopListPendingRefunds() };
+            } else if (cap === 'execute_refund' || cap === 'request_human_approval' || cap === 'reject_refund') {
+              let note = typeof params === 'string' ? params : JSON.stringify(params ?? '');
+              let orderId = payload.order_id;
+              if (isRecord(params)) {
+                orderId = params.order_id ?? orderId;
+                note = String(params.note ?? '');
+              } else if (typeof params === 'string' && params.trim().startsWith('{')) {
+                try {
+                  const parsed = JSON.parse(params) as unknown;
+                  if (isRecord(parsed)) { orderId = parsed.order_id ?? orderId; note = String(parsed.note ?? ''); }
+                } catch { /* plain note */ }
+              }
+              if (cap === 'execute_refund') shopResult = shopExecuteRefund(orderId, note);
+              else if (cap === 'request_human_approval') shopResult = shopRequestHumanApproval(orderId, note);
+              else shopResult = shopRejectRefund(orderId, note);
+            } else {
+              shopResult = {};
+            }
+            if (!fallbackAction) {
+              result = shopResult;
+              actionStatus = 'SUCCESS';
+            }
+          } catch (error) {
+            if (error instanceof ShopError) { result = { status: 'FAILED', code: error.code, message: error.message }; actionStatus = 'FAILED'; }
+            else throw error;
           }
         } else if (toolName.includes('/')) {
           const [, cap] = toolName.split('/', 2);

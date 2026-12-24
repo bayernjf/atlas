@@ -85,10 +85,10 @@ describe('Graph draft/publish/compile routes (real PG16)', () => {
     ] };
     await pool.query(`INSERT INTO graphs (id, tenant_id, definition, node_count, updated_at) VALUES ('g-flow','t1',$1::jsonb,5,now()::text)`, [JSON.stringify(flow)]);
     const run = await built.app.inject({ method: 'POST', url: '/api/graphs/g-flow/run', headers,
-      payload: { event: { payload: { order_id: 'o-1', reason: '破损', amount: 199 } } } });
+      payload: { event: { payload: { order_id: '12345', reason: '破损', amount: 199 } } } });
     expect(run.statusCode).toBe(200);
     expect(run.json().status).toBe('completed');
-    expect(run.json().outputs['tool-1'].result.status).toBe('SUCCESS');
+    expect(run.json().outputs['tool-1']).toMatchObject({ action_status: 'SUCCESS', result: { order_id: '12345', status: 'refunded' } });
     const listed = await built.app.inject({ method: 'GET', url: '/api/runs', headers });
     expect(listed.json().items.some((item: { graphId: string }) => item.graphId === 'g-flow')).toBe(true);
   });

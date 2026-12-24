@@ -1,5 +1,8 @@
+import { createHmac } from 'node:crypto';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateExpression, executeGraph, parseGraphDefinition } from '../src/graph/runtime.js';
+import { resetDemoShop } from '../src/shop/service.js';
 
 const refundGraph = parseGraphDefinition({
   version: 1,
@@ -31,7 +34,7 @@ describe('graph runtime', () => {
     const res = await executeGraph(refundGraph, { event: { payload: { order_id: '12345', reason: '破损', amount: 299 } } });
     expect(res.status).toBe('completed');
     expect((res.outputs['ai-1'] as { decision: { action: string } }).decision.action).toBe('approve_refund');
-    expect((res.outputs['tool-1'] as { result: { status: string } }).result.status).toBe('SUCCESS');
+    expect(res.outputs['tool-1']).toMatchObject({ action_status: 'SUCCESS', result: { order_id: '12345', status: 'refunded' } });
     expect(res.outputs['human-1']).toBeUndefined();
   });
 
@@ -227,5 +230,68 @@ describe('graph runtime', () => {
 
     const blocked = await executeGraph(make('database/query', '{"sql":"DELETE FROM orders WHERE order_id = :id","params":{"id":"12345"}}'), {});
     expect(blocked.outputs['db-1']).toMatchObject({ action_status: 'FAILED', result: { status: 'FAILED', code: 'DB_SQL_NOT_READ_ONLY' } });
+  });
+
+  it('runs shop refund tools against seeded demo orders with validation', async () => {
+    resetDemoShop();
+    try {
+      const graphFor = (tool: string, params = '') => parseGraphDefinition({ version: 1, nodes: [
+        { id: 'trigger-1', type: 'trigger', config: {} },
+        { id: 'shop-1', type: 'tool_call', config: { tool, params } },
+      ], edges: [{ id: 'e1', source: 'trigger-1', target: 'shop-1' }] } as never);
+      const pending = await executeGraph(graphFor('shop/list_pending_refunds'), {});
+      const list = pending.outputs['shop-1'] as { action_status: string; result: { orders: Array<{ order_id: string }> } };
+      expect(list.action_status).toBe('SUCCESS');
+      expect(list.result.orders.map((o) => o.order_id)).toEqual(['12345', '12346', '12347', '12348', '12349']);
+
+      const human = await executeGraph(graphFor('shop/process_refund'), { event: { payload: { order_id: '12346' } }, inputs: { approvals: {} } });
+      // 无上游决策时 process_refund 返回 INVALID_ACTION
+      expect(human.outputs['shop-1']).toMatchObject({ action_status: 'FAILED', result: { status: 'FAILED', code: 'INVALID_ACTION' } });
+
+      const refunded = await executeGraph(graphFor('shop/execute_refund', '人工审批通过'), { event: { payload: { order_id: '12345' } } });
+      expect(refunded.outputs['shop-1']).toMatchObject({ action_status: 'SUCCESS', result: { order_id: '12345', status: 'refunded' } });
+
+      const rejected = await executeGraph(graphFor('shop/reject_refund', '人工拒绝'), { event: { payload: { order_id: '12346' } } });
+      expect(rejected.outputs['shop-1']).toMatchObject({ action_status: 'SUCCESS', result: { order_id: '12346', status: 'rejected' } });
+
+      const missing = await executeGraph(graphFor('shop/execute_refund'), { event: { payload: { order_id: 'nope' } } });
+      expect(missing.outputs['shop-1']).toMatchObject({ action_status: 'FAILED', result: { status: 'FAILED', code: 'ORDER_NOT_FOUND' } });
+    } finally {
+      resetDemoShop();
+    }
+  });
+
+  it('delivers message/send webhook with HMAC signature and blocks SSRF targets', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const make = (params: Record<string, unknown>) => parseGraphDefinition({ version: 1, nodes: [
+      { id: 'trigger-1', type: 'trigger', config: {} },
+      { id: 'msg-1', type: 'tool_call', config: { tool: 'message/send', params: JSON.stringify(params) } },
+    ], edges: [{ id: 'e1', source: 'trigger-1', target: 'msg-1' }] } as never);
+    const res = await executeGraph(make({
+      channel: 'webhook', to: ['http://93.184.216.34/hook'], subject: '通知', body: '内容', secret: 's3',
+    }), {});
+    const out = res.outputs['msg-1'] as { action_status: string; result: Record<string, unknown> };
+    expect(out.action_status).toBe('SUCCESS');
+    expect(out.result).toMatchObject({ channel: 'webhook', delivered: 'webhook', to: ['http://93.184.216.34/hook'] });
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe('http://93.184.216.34/hook');
+    expect(call[1].method).toBe('POST');
+    expect(call[1].redirect).toBe('manual');
+    const headers = call[1].headers as Record<string, string>;
+    const raw = String(call[1].body);
+    const timestamp = headers['X-Atlas-Timestamp']!;
+    expect(timestamp).toMatch(/^\d+$/);
+    const expected = createHmac('sha256', 's3').update(`${timestamp}
+${raw}`).digest('hex');
+    expect(headers['X-Atlas-Signature']).toBe(`sha256=${expected}`);
+    expect(JSON.parse(raw)).toMatchObject({ channel: 'webhook', subject: '通知', body: '内容' });
+
+    fetchMock.mockClear();
+    const blocked = await executeGraph(make({
+      channel: 'webhook', to: ['http://169.254.169.254/latest/meta-data'], subject: 's', body: 'b',
+    }), {});
+    expect(blocked.outputs['msg-1']).toMatchObject({ action_status: 'FAILED', result: { status: 'FAILED', code: 'EGRESS_DENIED' } });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
