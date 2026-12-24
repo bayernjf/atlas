@@ -17,7 +17,7 @@ export interface ExecutionResult {
   outputs: Record<string, unknown>;
   trace: string[];
   error: string | null;
-  suspended?: { nodeId: string; kind: string; resumeToken: string } | null;
+  suspended?: { nodeId: string; kind: string; resumeToken: string; summary?: string; approver?: string; cardTemplateId?: string; timeoutSeconds?: number | null; notifyRecipients?: string[]; cardContext?: Record<string, unknown> } | null;
 }
 export interface ExecuteOptions {
   inputs?: Record<string, unknown>;
@@ -351,8 +351,27 @@ export async function executeGraph(graph: RuntimeGraph, options: ExecuteOptions 
           context[node.id] = output; outputs[node.id] = output;
           emit({ type: 'node_end', node_id: node.id, node_type: node.type, output });
           trace.push(`${node.id}(${node.type}): suspended`);
+          const cfg = node.config;
+          const timeoutRaw = cfg.timeoutSeconds === undefined || cfg.timeoutSeconds === null ? null : Number(cfg.timeoutSeconds);
+          const pendingSummary = typeof cfg.summary === 'string' && cfg.summary ? String(interpolate(cfg.summary, context) ?? cfg.summary) : `审批节点 ${node.id}`;
+          const notifyRecipients: string[] = [];
+          if (Array.isArray(cfg.notifyEmails)) {
+            for (const rawEmail of cfg.notifyEmails) {
+              const rendered = String(interpolate(String(rawEmail), context) ?? '').trim();
+              if (!rendered || !rendered.includes('@') || notifyRecipients.includes(rendered)) continue;
+              notifyRecipients.push(rendered);
+            }
+          }
           return stopFor({ status: 'suspended', outputs, trace, error: null,
-            suspended: { nodeId: node.id, kind: `approval-${node.id}`, resumeToken } });
+            suspended: {
+              nodeId: node.id, kind: `approval-${node.id}`, resumeToken,
+              summary: pendingSummary,
+              approver: typeof cfg.approver === 'string' ? cfg.approver : '',
+              cardTemplateId: typeof cfg.cardTemplateId === 'string' ? cfg.cardTemplateId : '',
+              timeoutSeconds: timeoutRaw !== null && Number.isFinite(timeoutRaw) ? timeoutRaw : null,
+              notifyRecipients,
+              cardContext: { ...context },
+            } });
         }
       } else if (node.type === 'wait') {
         const waitType = String(node.config.waitType ?? 'duration');

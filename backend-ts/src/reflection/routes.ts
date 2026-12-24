@@ -3,6 +3,8 @@ import type { Pool } from 'pg';
 
 import { ApiError } from '../errors.js';
 import type { Capability } from '../templates/routes.js';
+import { runAutoapply } from './autoapply.js';
+import { PgRoutingStore } from '../routing/pg_store.js';
 
 interface ActorDeps {
   resolveActor(request: FastifyRequest, capability: Capability): Promise<{ tenant: string; actor: string }>;
@@ -124,11 +126,15 @@ export function registerReflectionRoutes(app: FastifyInstance, pool: Pool, deps:
     );
     if (existingRun.rows[0]) throw new ApiError(409, `候选 ${id} 已执行过自动生效（幂等）`);
     const candidate = await pool.query(
-      `SELECT decision_status FROM reflection_candidates WHERE tenant_id = $1 AND id = $2`, [tenant, id],
+      `SELECT ${CANDIDATE_COLS} FROM reflection_candidates WHERE tenant_id = $1 AND id = $2`, [tenant, id],
     );
     if (!candidate.rows[0]) throw new ApiError(404, `反思候选不存在：${id}`);
     if (candidate.rows[0].decision_status) throw new ApiError(409, '该候选已有人工处理标记，不能再自动生效');
-    throw new ApiError(422, '自动生效执行链尚未迁移（依赖影子运行与发布执行器）');
+    const raw = candidate.rows[0] as Record<string, unknown>;
+    const candidateData = { id: raw.id, graph_id: raw.graph_id, base_version: raw.base_version, changes: parseJson(raw.changes, []) };
+    const enabled = new Set<string>(Array.isArray(scopes) ? scopes.map(String) : []);
+    const run = await runAutoapply(pool, tenant, candidateData, enabled);
+    return autoapplyView(run);
   });
 
   app.post('/api/reflection/autoapply/:run_id/abort', { schema: { operationId: 'reflection_abort_autoapply' } }, async (request) => {
@@ -150,7 +156,29 @@ export function registerReflectionRoutes(app: FastifyInstance, pool: Pool, deps:
       );
       run = autoapplyView(updated.rows[0] as Record<string, unknown>);
     } else if (run.status === 'completed' && run.rollout_status === 'canary') {
-      throw new ApiError(409, 'canary 手动回滚依赖灰度存储，尚未迁移');
+      let rollbackError: string | null = null; let rolledStatus = 'rolled_back';
+      try {
+        const routing = new PgRoutingStore(pool);
+        const state = await routing.rollback(String(run.graph_id), tenant, 'manual', '进化自动生效被用户中止');
+        rolledStatus = state.status;
+      } catch (error) { rollbackError = error instanceof Error ? error.message : String(error); }
+      const stamp = new Date().toISOString();
+      const stages = Array.isArray(run.stages) ? run.stages as Array<Record<string, unknown>> : [];
+      if (rollbackError) {
+        stages.push({ stage: 'abort', at: stamp, ok: false, note: `手动回滚失败：${rollbackError}` });
+        const updated = await pool.query(
+          `UPDATE autoapply_runs SET stages = $1::jsonb, updated_at = $2 WHERE tenant_id = $3 AND run_id = $4 RETURNING ${AUTOAPPLY_COLS}`,
+          [JSON.stringify(stages), stamp, tenant, runId],
+        );
+        return autoapplyView(updated.rows[0] as Record<string, unknown>);
+      }
+      stages.push({ stage: 'abort', at: stamp, ok: true, note: `canary 中止并回滚（${rolledStatus}）` });
+      const updated = await pool.query(
+        `UPDATE autoapply_runs SET status='aborted', reason='用户中止（canary 已手动回滚）', rollout_status=$5,
+           stages=$1::jsonb, updated_at=$2 WHERE tenant_id=$3 AND run_id=$4 RETURNING ${AUTOAPPLY_COLS}`,
+        [JSON.stringify(stages), stamp, tenant, runId, rolledStatus],
+      );
+      run = autoapplyView(updated.rows[0] as Record<string, unknown>);
     }
     const seqResult = await pool.query<{ seq: string }>(`SELECT nextval('storage_id_seq') AS seq`);
     const seq = Number(seqResult.rows[0]?.seq);

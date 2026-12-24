@@ -3,6 +3,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 
 import { ApiError } from '../errors.js';
+import { randomUUID } from 'node:crypto';
+import { PgGraphStore } from '../graph/store.js';
+import { executeGraph, parseGraphDefinition } from '../graph/runtime.js';
 import { EgressDenied, localFixturePermit, validateEgressUrlAsync } from '../security/egress.js';
 import { buildSecretProviderFromEnv, readSecret } from '../security/secrets.js';
 import type { Capability } from '../templates/routes.js';
@@ -189,6 +192,27 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     return Boolean(result.rows[0]);
   };
 
+  const triggerPublishedGraph = async (tenant: string, graphId: string, event: Record<string, unknown>, agentId = ''): Promise<{ runId: string; status: string }> => {
+    const store = new PgGraphStore(pool);
+    const versions = await store.listVersions(graphId, tenant);
+    if (versions.length === 0) throw new Error(`NO_PUBLISHED_VERSION:${graphId}`);
+    const version = versions[versions.length - 1]!;
+    const raw = await store.get(graphId, tenant, version);
+    if (raw === null) throw new Error(`NO_PUBLISHED_VERSION:${graphId}`);
+    const parsed = parseGraphDefinition(raw as never);
+    const runId = `run-${randomUUID().replace(/-/g, '')}`;
+    const startedAt = nowIso();
+    const res = await executeGraph(parsed, { event, inputs: {} });
+    await pool.query(
+      `INSERT INTO runs (id, tenant_id, graph_id, status, started_at, suspended_at, finished_at, error, kind, node_id, deadline_at, resume_token, outputs, trace, agent_id, resolved_version)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,$12::jsonb,$13::jsonb,$14,$15)`,
+      [runId, tenant, graphId, res.status, startedAt, res.status === 'suspended' ? startedAt : null,
+        res.status === 'suspended' ? null : nowIso(), res.error, res.suspended?.kind ?? null, res.suspended?.nodeId ?? null,
+        res.suspended?.resumeToken ?? null, JSON.stringify(res.outputs), JSON.stringify(res.trace), agentId || '', version],
+    ).catch(() => undefined);
+    return { runId, status: res.status };
+  };
+
   const decryptedToken = async (tenant: string, connectionId: string): Promise<string | null> => {
     const result = await pool.query<{ access_token_envelope: string | null }>(
       'SELECT access_token_envelope FROM oauth_connections WHERE tenant_id=$1 AND id=$2', [tenant, connectionId],
@@ -249,17 +273,17 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     );
   };
 
-  const deadReasons = async (tenant: string, active: Array<Record<string, unknown>>): Promise<Array<Record<string, string>>> => {
-    const reasons: Array<Record<string, string>> = [];
+  const deliverWebhooks = async (tenant: string, active: Array<Record<string, unknown>>, event: Record<string, unknown>): Promise<{ reasons: Array<Record<string, string>>; runIds: string[] }> => {
+    const reasons: Array<Record<string, string>> = []; const runIds: string[] = [];
     for (const sub of active) {
       const graphId = typeof sub.graph_id === 'string' ? sub.graph_id : '';
       if (!graphId) { reasons.push({ graphId: '', code: 'MISSING_GRAPH_ID' }); continue; }
       if (!(await graphExists(tenant, graphId))) { reasons.push({ graphId, code: 'RESOLVE_FAILED' }); continue; }
       if (!(await hasPublishedVersion(tenant, graphId))) { reasons.push({ graphId, code: 'NO_PUBLISHED_VERSION' }); continue; }
-      // 图执行器尚未迁移：已发布版本也无法触发，按死信显式记录（不静默丢事件）。
-      reasons.push({ graphId, code: 'TRIGGER_FAILED' });
+      try { runIds.push((await triggerPublishedGraph(tenant, graphId, event)).runId); }
+      catch { reasons.push({ graphId, code: 'TRIGGER_FAILED' }); }
     }
-    return reasons;
+    return { reasons, runIds };
   };
 
   app.get('/api/channels', async (request) => {
@@ -373,8 +397,18 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     if ((dup.rowCount ?? 0) > 0) return { duplicate: true };
     const active = binding.webhook_subscriptions.filter((sub) => sub.topic === built.topic && (sub.enabled ?? true) === true);
     if (!SUPPORTED_TOPICS.has(built.topic) || active.length === 0) return { ignored: true };
-    const reasons = await deadReasons(tenant, active);
-    if (reasons.length) await recordDeadWebhook(tenant, binding.id, built.topic, built.shop, built.webhookId, reasons, built.data);
+    const event = { channel: 'webhook', payload: { shop: built.shop, topic: built.topic, webhookId: built.webhookId, data: built.data } };
+    const { reasons, runIds } = await deliverWebhooks(tenant, active, event);
+    if (runIds.length === 0) {
+      await recordDeadWebhook(tenant, binding.id, built.topic, built.shop, built.webhookId, reasons, built.data);
+    } else {
+      const now = nowIso();
+      await pool.query(
+        `INSERT INTO webhook_deliveries (tenant_id, webhook_id, binding_id, topic, shop, status, reasons, payload, duplicates, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,'received',$6::jsonb,NULL,0,$7,$7)`,
+        [tenant, built.webhookId, binding.id, built.topic, built.shop, JSON.stringify(reasons), now],
+      );
+    }
     return { received: true };
   });
 
@@ -500,8 +534,8 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
   app.post('/api/channels/webhooks/dead-letters/:webhook_id/replay', async (request) => {
     const { tenant } = await deps.resolveActor(request, 'operate');
     const { webhook_id: webhookId } = request.params as { webhook_id: string };
-    const deadResult = await pool.query<{ binding_id: string; topic: string }>(
-      "SELECT binding_id, topic FROM webhook_deliveries WHERE tenant_id=$1 AND webhook_id=$2 AND status='dead'",
+    const deadResult = await pool.query<{ binding_id: string; topic: string; shop: string; payload: unknown }>(
+      "SELECT binding_id, topic, shop, payload FROM webhook_deliveries WHERE tenant_id=$1 AND webhook_id=$2 AND status='dead'",
       [tenant, webhookId],
     );
     const dead = deadResult.rows[0];
@@ -510,7 +544,17 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     if (!binding) throw new ApiError(404, '死信所属的渠道绑定不存在');
     const active = binding.webhook_subscriptions.filter((sub) => sub.topic === dead.topic && (sub.enabled ?? true) === true);
     if (!SUPPORTED_TOPICS.has(dead.topic) || active.length === 0) return { webhookId, status: 'ignored', reasons: [] };
-    const reasons = await deadReasons(tenant, active);
+    const data = typeof dead.payload === 'string' ? JSON.parse(dead.payload) as Record<string, unknown> : (isRecord(dead.payload) ? dead.payload : {});
+    const event = { channel: 'webhook', payload: { shop: dead.shop, topic: dead.topic, webhookId, data } };
+    const { reasons, runIds } = await deliverWebhooks(tenant, active, event);
+    if (runIds.length > 0) {
+      const stamp = nowIso();
+      await pool.query(
+        "UPDATE webhook_deliveries SET status='received', reasons='[]'::jsonb, replayed_at=$3, updated_at=$3 WHERE tenant_id=$1 AND webhook_id=$2",
+        [tenant, webhookId, stamp],
+      );
+      return { webhookId, status: 'received', reasons: [], runIds };
+    }
     await pool.query(
       "UPDATE webhook_deliveries SET reasons=$3::jsonb, replayed_at=$4, updated_at=$4 WHERE tenant_id=$1 AND webhook_id=$2 AND status='dead'",
       [tenant, webhookId, JSON.stringify(reasons), nowIso()],
@@ -615,9 +659,22 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
       await recordDeadInbound([{ code: 'NO_PUBLISHED_VERSION' }]);
       return { deadLetter: true, messageId: msgId };
     }
-    // 运行执行器尚未迁移：失败显式落死信并返回 deadLetter。
-    await recordDeadInbound([{ code: 'TRIGGER_FAILED' }]);
-    return { deadLetter: true, messageId: msgId };
+    const agentId = typeof mapping.agent_id === 'string' ? mapping.agent_id : '';
+    try {
+      const triggered = await triggerPublishedGraph(tenant, graphId, {
+        channel: 'im', payload: { conversationId: convId, messageId: msgId, channel: chan, data: isRecord(payload) ? payload : {} },
+      }, agentId);
+      const stamp = nowIso();
+      await pool.query(
+        `INSERT INTO inbound_deliveries (tenant_id, message_id, binding_id, channel, conversation_id, status,
+           reasons, payload, duplicates, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,'received','[]'::jsonb,$6::jsonb,0,$7,$7)`,
+        [tenant, msgId, bindingId, chan, convId, JSON.stringify(payload ?? {}), stamp],
+      );
+      return { received: true, runId: triggered.runId, agentId };
+    } catch {
+      await recordDeadInbound([{ code: 'TRIGGER_FAILED' }]);
+      return { deadLetter: true, messageId: msgId };
+    }
   });
 
   app.get('/api/channels/inbound/dead-letters', async (request) => {
@@ -644,8 +701,8 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
   app.post('/api/channels/inbound/dead-letters/:message_id/replay', async (request) => {
     const { tenant } = await deps.resolveActor(request, 'operate');
     const { message_id: messageId } = request.params as { message_id: string };
-    const deadResult = await pool.query<{ binding_id: string; conversation_id: string }>(
-      "SELECT binding_id, conversation_id FROM inbound_deliveries WHERE tenant_id=$1 AND message_id=$2 AND status='dead'",
+    const deadResult = await pool.query<{ binding_id: string; conversation_id: string; channel: string; payload: unknown }>(
+      "SELECT binding_id, conversation_id, channel, payload FROM inbound_deliveries WHERE tenant_id=$1 AND message_id=$2 AND status='dead'",
       [tenant, messageId],
     );
     const dead = deadResult.rows[0];
@@ -656,7 +713,21 @@ export function registerChannelRoutes(app: FastifyInstance, pool: Pool, deps: Ac
     let reasons: Array<Record<string, string>> = [];
     if (!mapping || !mapping.graph_id) reasons = [{ code: mapping ? 'MISSING_GRAPH_ID' : 'NO_MAPPING' }];
     else if (!(await hasPublishedVersion(tenant, String(mapping.graph_id)))) reasons = [{ code: 'NO_PUBLISHED_VERSION' }];
-    else reasons = [{ code: 'TRIGGER_FAILED' }];
+    if (reasons.length === 0 && mapping?.graph_id) {
+      const agentId = typeof mapping.agent_id === 'string' ? mapping.agent_id : '';
+      const payload = typeof dead.payload === 'string' ? JSON.parse(dead.payload) : (isRecord(dead.payload) ? dead.payload : {});
+      try {
+        const triggered = await triggerPublishedGraph(tenant, String(mapping.graph_id), {
+          channel: 'im', payload: { conversationId: dead.conversation_id, messageId, channel: dead.channel, data: payload },
+        }, agentId);
+        const stamp = nowIso();
+        await pool.query(
+          "UPDATE inbound_deliveries SET status='received', reasons='[]'::jsonb, replayed_at=$3, updated_at=$3 WHERE tenant_id=$1 AND message_id=$2",
+          [tenant, messageId, stamp],
+        );
+        return { messageId, status: 'received', received: true, runId: triggered.runId, agentId };
+      } catch { reasons = [{ code: 'TRIGGER_FAILED' }]; }
+    }
     await pool.query(
       "UPDATE inbound_deliveries SET reasons=$3::jsonb, replayed_at=$4, updated_at=$4 WHERE tenant_id=$1 AND message_id=$2 AND status='dead'",
       [tenant, messageId, JSON.stringify(reasons), nowIso()],

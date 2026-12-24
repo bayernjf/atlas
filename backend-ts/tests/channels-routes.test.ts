@@ -175,4 +175,47 @@ describe('Channel binding, webhook and inbound routes (real PG16)', () => {
     expect(deleted.json()).toEqual({ deleted: true });
     expect((await built.app.inject({ method: 'GET', url: `/api/channels/${bindingId}`, headers: viewerA })).statusCode).toBe(404);
   });
+
+  it('triggers published graph runs for inbound messages and shopify webhooks', async () => {
+    const conn = await built.app.inject({
+      method: 'POST', url: '/api/connections', headers: adminA,
+      payload: { provider: 'generic', displayName: 'Shop2', authUrl: 'https://example.com/a', tokenUrl: 'https://example.com/t', clientId: 'cid2', clientSecret: 'client-secret', scopes: [], redirectUri: 'https://example.com/cb' },
+    });
+    const connId = conn.json().id as string;
+    const bound = await built.app.inject({ method: 'POST', url: '/api/channels', headers: operatorA,
+      payload: { provider: 'shopify', connectionId: connId, config: { shop: 'demo', inbound_secret: 'in-secret' } } });
+    const bid = bound.json().id as string;
+    expect((await built.app.inject({ method: 'PUT', url: `/api/channels/${bid}/inbound-mappings`, headers: adminA,
+      payload: { mappings: [{ conversationId: 'c-exec', graphId: 'g1', enabled: true }] } })).statusCode).toBe(200);
+    expect((await built.app.inject({ method: 'PUT', url: `/api/channels/${bid}/webhooks`, headers: adminA,
+      payload: { subscriptions: [{ topic: 'orders/create', graphId: 'g1', enabled: true }] } })).statusCode).toBe(200);
+    const flow = { version: 1, nodes: [{ id: 'trigger-1', type: 'trigger', name: '触发', config: {} }], edges: [] };
+    await pool.query(`INSERT INTO graph_versions (graph_id, release_version, tenant_id, definition, created_at)
+      VALUES ('g1', 1, 't1', $1::jsonb, now()::text)`, [JSON.stringify(flow)]);
+
+    const raw = JSON.stringify({ messageId: 'msg-exec', conversationId: 'c-exec', channel: 'fake', data: { text: 'hello' } });
+    const sig = createHmac('sha256', 'in-secret').update(raw).digest('base64');
+    const inbound = await built.app.inject({ method: 'POST', url: `/api/channels/inbound/${bid}`,
+      headers: { 'content-type': 'application/json', 'x-inbound-signature': sig }, payload: raw });
+    expect(inbound.statusCode).toBe(200);
+    expect(inbound.json()).toMatchObject({ received: true, agentId: '' });
+    expect(inbound.json().runId).toEqual(expect.any(String));
+    const sessions = await built.app.inject({ method: 'GET', url: '/api/channels/inbound/sessions/c-exec', headers: viewerA });
+    expect(sessions.json().items[0]).toMatchObject({ messageId: 'msg-exec', channel: 'fake', data: { text: 'hello' } });
+
+    const body = JSON.stringify({ id: 7, total_price: '5.00' });
+    const whSig = createHmac('sha256', 'client-secret').update(body).digest('base64');
+    const wh = await built.app.inject({ method: 'POST', url: `/api/channels/hooks/shopify/${bid}`,
+      headers: { ...operatorA, 'content-type': 'application/json', 'x-shopify-shop-domain': 'demo.myshopify.com', 'x-shopify-topic': 'orders/create', 'x-shopify-webhook-id': 'wh-exec', 'x-shopify-hmac-sha256': whSig },
+      payload: body });
+    expect(wh.statusCode).toBe(200);
+    expect(wh.json()).toEqual({ received: true });
+    const delivered = await pool.query(`SELECT status FROM webhook_deliveries WHERE tenant_id='t1' AND webhook_id='wh-exec'`);
+    expect(delivered.rows[0].status).toBe('received');
+    const runs = await pool.query(`SELECT id, status, outputs FROM runs WHERE tenant_id='t1' AND graph_id='g1'`);
+    expect(runs.rows.length).toBe(2);
+    expect(runs.rows.every((r) => r.status === 'completed')).toBe(true);
+    expect(runs.rows.some((r) => r.outputs['trigger-1'].context.payload.messageId === 'msg-exec')).toBe(true);
+    expect(runs.rows.some((r) => r.outputs['trigger-1'].context.payload.shop === 'demo.myshopify.com')).toBe(true);
+  });
 });
