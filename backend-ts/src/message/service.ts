@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import {
   EgressDenied, EgressGuard, messageImLocalLoopbackPermit, messageWebhookLocalLoopbackPermit,
 } from '../security/egress.js';
+import { SmtpError, sendSmtpMessage, smtpConfigFromEnv } from './smtp.js';
 
 export class MessageSendError extends Error {
   constructor(readonly code: string, message: string) {
@@ -152,7 +153,18 @@ export async function sendMessage(paramsRaw: unknown): Promise<Record<string, un
   const record: Record<string, unknown> = {
     id: randomUUID(), channel, to, subject, body, sent_at: new Date().toISOString(), delivered: 'in_process',
   };
-  if (channel === 'email') return record;
+  if (channel === 'email') {
+    try {
+      const smtpConfig = smtpConfigFromEnv();
+      if (!smtpConfig) return record;
+      await sendSmtpMessage(smtpConfig, to, subject, body);
+      record.delivered = 'smtp';
+      return record;
+    } catch (error) {
+      if (error instanceof SmtpError) throw new MessageSendError('SMTP_SEND_FAILED', `邮件投递失败：${error.message}`);
+      throw new MessageSendError('SMTP_SEND_FAILED', `邮件投递失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   if (channel === 'webhook') {
     const payload = { id: record.id, channel: 'webhook', subject, body, sent_at: record.sent_at };
