@@ -11,7 +11,8 @@
     "test": "vitest run",
     "start": "tsx src/server.ts",
     "parity": "tsx scripts/route_parity.ts",
-    "parity:schema": "tsx scripts/check_openapi_schema_parity.ts"
+    "parity:schema": "tsx scripts/check_openapi_schema_parity.ts",
+    "verify:t0b1": "tsx scripts/verify_t0b1.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
