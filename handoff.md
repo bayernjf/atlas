@@ -53,7 +53,7 @@ Atlas 是 AI 运营体（Agent）编排平台：以 **Harness（能力接入）/
 
 结构：
 - `docs/` — 全部规格文档（入口：`00-文档索引与治理.md`）
-- `README.md` / `AGENTS.md` / `CLAUDE.md` / `git-commit-message.md` / `CHANGELOG.md` — 根目录元文档
+- `README.md` / `AGENTS.md` / `CLAUDE.md` / `CHANGELOG.md` — 根目录元文档
 - `src/atlas/` + `frontend/` — OODA 最小循环、Graph DSL 编译运行（FastAPI）、前端编辑器核心（拖拽/配置/变量/一键编译运行）已跑通；规划见 `docs/09-工程骨架与目录结构.md`
 
 ## Project documents（文档地图）
@@ -177,7 +177,7 @@ Atlas 是 AI 运营体（Agent）编排平台：以 **Harness（能力接入）/
 * [docs/handoff-archive-2026-10-13.md](docs/handoff-archive-2026-10-13.md) — **handoff 大归档（2026-10-13）**：本次不是滚一两条，而是把三块历史整块移出主文件——§一 顶部更新流水 **2026-10-11 及更早**（129 行）、§二 **Active work #1–#160 完成项详情**（139 条，主文件每条压成一行结论＋commit hash）、§三 **Quality gate 2026-09-24 → 2026-10-09 门读数**（57 块）。**原文逐字、零删除、编号不改**；主文件里「Active #N」（N≤160）交叉引用一律到本文件 §二按原号定位。主文件由 480,047 字符降到约 14.2 万
 * [docs/handoff-archive-2026-10-16.md](docs/handoff-archive-2026-10-16.md) — **handoff 大归档（2026-10-16，第二次）**：主文件涨至 288,856 字节（498 行）超过 Read 工具单次上限，再滚三块——§一 顶部更新流水 **2026-10-12**（5 行）、§二 **Active work #161–#175＋打包 AE／打包 A1／打包 BM／尾部 #145–#150 完成项详情**（24 条，主文件每条压成一行结论）、§三 **Quality gate 2026-10-10 → 2026-10-11 门读数**（9 块）。**原文逐字、零删除、编号不改**；主文件里「Active #N」（N≤175）交叉引用一律到本文件 §二按原号定位。主文件降到 约 14.5 万字符（434 行）
 
-根目录元文档：[CHANGELOG.md](CHANGELOG.md)（变更日志）/ [CONTRIBUTING.md](CONTRIBUTING.md)（贡献指南）/ [AGENTS.md](AGENTS.md)（AI 行为规范，**新会话必读**）/ [TRIAL.md](TRIAL.md)（种子客户试用一页纸）/ [git-commit-message.md](git-commit-message.md)（commit 详细规范）/ [MIGRATION_CONVENTION.md](MIGRATION_CONVENTION.md)（DB 迁移规范）/ [BENCHMARK.md](BENCHMARK.md)（性能基准记录表）/ [.gitleaks.toml](.gitleaks.toml)（密钥扫描配置）/ [.env.example](.env.example)（环境变量模板）
+根目录元文档：[CHANGELOG.md](CHANGELOG.md)（变更日志）/ [CONTRIBUTING.md](CONTRIBUTING.md)（贡献指南）/ [AGENTS.md](AGENTS.md)（AI 行为规范，**新会话必读**）/ [TRIAL.md](TRIAL.md)（种子客户试用一页纸）/ [GIT-CONVENTION](../bayjf/docs/GIT-CONVENTION.md)（Git 与 commit 规范）/ [MIGRATION_CONVENTION.md](MIGRATION_CONVENTION.md)（DB 迁移规范）/ [BENCHMARK.md](BENCHMARK.md)（性能基准记录表）/ [.gitleaks.toml](.gitleaks.toml)（密钥扫描配置）/ [.env.example](.env.example)（环境变量模板）
 
 **代码阶段待补（遵循 agent-world 惯例）**：`.pre-commit-config.yaml`。CI 工作流（`.github/workflows/ci.yml`，gitleaks/后端 pytest/前端 vitest+build 三道门）已于 2026-09-14 落地（14 D10a，ADR T8）；CD 仍缓做（14 D10b）。`Dockerfile` + `docker-compose.yml` + `.dockerignore` 已在 Phase 1 准备期落地（2026-09-13）。`pyproject.toml` 与前端工程已在 W1 创建。
 
@@ -476,7 +476,7 @@ Demo 里程碑（08 文档 7.1）：
 
 ## Conventions（约定）
 
-- **commit 消息**：英文、`<type>(<scope>): <subject>` 格式；原子提交；不 push（除非用户明确说）；作者保持用户身份，不加 AI co-author。详见 [git-commit-message.md](git-commit-message.md)。
+- **Git 与 commit 规范**：见 [GIT-CONVENTION](../bayjf/docs/GIT-CONVENTION.md)（英文 Conventional Commits、原子提交、作者保持用户身份/不加 AI co-author）。
 - **AI 行为规范**：见 [AGENTS.md](AGENTS.md)（文档分层 / 治理规则 / 技术约束，新会话必读）。
 - **新增文档后**：在本文档"Project documents"区补一行索引；改规格后同步 00 文档治理规则与 08 计划。
 - **handoff 归档惯例（照 agent-world）**：主 handoff 只保留「当前状态 + 活跃任务 + 最近 5 个变更」。① Recently shipped 只留最近 5 条；② 编号待办标 ✅ 后不删除，而是把详细过程（实现步骤/commit 链/踩坑/验证数据）整块滚到 `docs/handoff-archive-YYYY-MM-DD.md`，主文件只留一行结论 + commit hash；③ 正在推进的活跃项详情留在主文件不归档。归档文件保留原条目号，主文件里「Recently shipped N」N>5 的交叉引用按归档文件原号定位——因此归档只动尾部、不重编号。

@@ -53,15 +53,6 @@ Atlas 项目的 AI 协作规范。**接手先读 [handoff.md](handoff.md)（状�
 
 - 数据结构与接口签名以 03/12 文档为契约基准；接口实现不得偏离文档签名，确需调整先走"改内容流程"。
 
-## Commit 规范
-
-- 英文 `<type>(<scope>): <subject>`，如 `feat(engine): add OODA loop skeleton`
-- 原子提交：一次只做一件事（docs / chore / feat / fix / test / refactor 分开）
-- 不 push（除非用户明确说）
-- 作者保持用户身份，不加 AI co-author
-
-git commit message 详细规范见 [git-commit-message.md](git-commit-message.md)。
-
 ## 验证命令
 
 W1 起已有最小验证命令；后续按 [docs/13-测试用例清单.md](docs/13-测试用例清单.md) 扩展：
