@@ -2,6 +2,12 @@
 
 Atlas 项目的 AI 协作规范。**接手先读 [handoff.md](handoff.md)（状态 + 待办 + 文档索引），写任何代码前读本文件**——尤其是「文档治理」与「技术约束」两条，这是本项目最常被违反的约定。
 
+## 后端迭代归属（owner 2026-12-24 决策，必须遵守）
+
+- Python 后端代码（`src/atlas/`、`tests/`）**保留不删**，后续也不计划删除；仅作为参考、行为对照 oracle 与必要时回滚路径。
+- Python 后端**不再承担后续产品需求与功能迭代**，不再向 Python 侧新增功能或做维护性功能修改。
+- 后续所有新功能、修复、产品迭代和验收**只在 TypeScript 的 `backend-ts/` 进行**；方案文档以 `docs/145-Python后端迁移TypeScript方案-2026-12-22.md` 为准。
+
 ## 本地容器运行时（macOS）
 
 本机 macOS 开发只用 OrbStack，不再使用 Docker Desktop。`docker` / `docker compose`
@@ -46,15 +52,6 @@ Atlas 项目的 AI 协作规范。**接手先读 [handoff.md](handoff.md)（状�
 ### 数据访问与接口
 
 - 数据结构与接口签名以 03/12 文档为契约基准；接口实现不得偏离文档签名，确需调整先走"改内容流程"。
-
-## Commit 规范
-
-- 英文 `<type>(<scope>): <subject>`，如 `feat(engine): add OODA loop skeleton`
-- 原子提交：一次只做一件事（docs / chore / feat / fix / test / refactor 分开）
-- 不 push（除非用户明确说）
-- 作者保持用户身份，不加 AI co-author
-
-git commit message 详细规范见 [git-commit-message.md](git-commit-message.md)。
 
 ## 验证命令
 

@@ -67,6 +67,53 @@ jobs:
         run: uv run pytest
         # integration-marked tests (PostgreSQL/Chromium/shop platform) opt in via ATLAS_RUN_INTEGRATION and skip by default
 
+  backend-ts:
+    name: Backend TS typecheck + vitest + parity
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: loom
+          POSTGRES_PASSWORD: loom
+          POSTGRES_DB: loom
+        ports:
+          - 8701:5432
+        options: >-
+          --health-cmd "pg_isready -U loom"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ATLAS_TEST_ADMIN_DSN: postgresql://loom:loom@localhost:8701/postgres
+      ATLAS_TEST_PYTHON: ${{ github.workspace }}/.venv/bin/python
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python package (migration oracle)
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Ensure pg_dump is available
+        run: command -v pg_dump >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend-ts/package-lock.json
+      - name: Install TS dependencies
+        working-directory: backend-ts
+        run: npm ci
+      - name: Typecheck
+        working-directory: backend-ts
+        run: npm run typecheck
+      - name: Vitest (real PG16)
+        working-directory: backend-ts
+        run: npm test
+      - name: OpenAPI route parity vs Python snapshot
+        working-directory: backend-ts
+        run: npm run parity
+
   backend-integration:
     name: Backend PG integration
     runs-on: ubuntu-latest

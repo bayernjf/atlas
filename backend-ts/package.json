@@ -1,0 +1,32 @@
+{
+  "name": "atlas-backend-ts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "tsx src/server.ts",
+    "parity": "tsx scripts/route_parity.ts",
+    "parity:schema": "tsx scripts/check_openapi_schema_parity.ts",
+    "verify:t0b1": "tsx scripts/verify_t0b1.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.8.1",
+    "fastify": "^5.12.10",
+    "fastify-type-provider-zod": "^7.0.0",
+    "kysely": "^0.29.10",
+    "pg": "^8.23.1",
+    "zod": "^4.1.5"
+  }
+}

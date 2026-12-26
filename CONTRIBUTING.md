@@ -53,7 +53,7 @@ pnpm build                                # TypeScript 检查 + Vite 生产构�
 - 英文、祈使句：`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`
 - **原子提交**——一次 commit 只做一件事
 - 相关时引用文档/阶段（如 `feat(engine): implement OODA loop skeleton (W1)`）
-- 完整规范见 [git-commit-message.md](git-commit-message.md)
+- 完整规范见 [GIT-CONVENTION](../bayjf/docs/GIT-CONVENTION.md)（远程兜底：[GitHub](https://github.com/bayernjf/bayjf/blob/dev/docs/GIT-CONVENTION.md)）
 
 ## Coding conventions
 

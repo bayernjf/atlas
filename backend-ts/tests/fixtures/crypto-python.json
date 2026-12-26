@@ -1,0 +1,8 @@
+{
+  "password": "Atlas-L0-passw0rd!",
+  "pythonPasswordHash": "scrypt$16384$8$1$tcAJ54D9RxqtyUyRZvJpRQ==$e3A5ezEZjKuoHkraqv24goFcINLh8qXvwdMhYdm/HQI=",
+  "masterKeyB64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "kid": "k1",
+  "plaintext": "sk-atlas-spike-1234",
+  "pythonEnvelope": "enc$v1$k1$pj0lC6BuxlK_K6iO$oxFnnlg7RbGHK5P8OoMY28Ya8TBqJ6R2BScysvFFce06eM4"
+}
